@@ -61,6 +61,7 @@ art_root_io::TFileService_service
 artdaq-core-mu2e::Data
 otsdaq-mu2e::ArtModules
 otsdaq::NetworkUtilities
+Offline::DQMHelpers
 Offline::RecoDataProducts
 ROOT::Hist
 ROOT::Tree
