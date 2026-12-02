@@ -190,8 +190,8 @@ class LumiDQMClient : public DQMClient
 
 	static Values compute(const LumiEntry& entry);
 	Status        evaluateSubRun(std::vector<std::string>& reasons) const;
-	void          printSubRunSummary(Status status, const std::vector<std::string>& reasons) const;
-	void          clearSubRun();
+	void printSubRunSummary(Status status, const std::vector<std::string>& reasons) const;
+	void clearSubRun();
 
 	Settings settings_;
 
@@ -212,7 +212,7 @@ class LumiDQMClient : public DQMClient
 	DQMSeries*                           nEventsVsSubRun_{nullptr};
 	DQMSeries*                           onSpillFractionVsSubRun_{nullptr};
 	DQMSeries*                           integratedPOTVsSubRun_{nullptr};
-	DQMSeries*                           muonStopsVsSubRun_{nullptr};  // null when muonStopsPerPOT is 0
+	DQMSeries* muonStopsVsSubRun_{nullptr};  // null when muonStopsPerPOT is 0
 
 	// Accumulators. "Averaged" events are those not excluded by onSpillOnly.
 	Sums        blockSums_;
@@ -243,23 +243,91 @@ constexpr DQMAxis kEstimatorDiffAxis{100, -5.e7, 5.e7};
 
 // In LumiDQMClient::Quantity order
 constexpr QuantitySpec kQuantities[] = {
-    {"observables/NCaloHits", "N(calorimeter hits)", "N(hits)", DQMAxis(100, 0., 5000.), true},
-    {"observables/NCaloHitsD0", "N(calorimeter hits, disk 0)", "N(hits)", DQMAxis(100, 0., 3000.), true},
-    {"observables/NCaloHitsD1", "N(calorimeter hits, disk 1)", "N(hits)", DQMAxis(100, 0., 2000.), true},
-    {"observables/CaloEnergy", "Calorimeter energy", "E (MeV)", DQMAxis(100, 0., 12000.), true},
-    {"observables/NCaphriHits", "N(CAPHRI hits)", "N(hits)", DQMAxis::Counts(0, 29), true},
-    {"observables/NTrackerHits", "N(tracker hits)", "N(hits)", DQMAxis(100, 0., 10000.), true},
-    {"observables/NProtonTCs", "N(proton time clusters)", "N(time clusters)", DQMAxis::Counts(0, 39), true},
-    {"observables/NElectronTCs", "N(electron time clusters)", "N(time clusters)", DQMAxis::Counts(0, 99), true},
-    {"recoNPOT/RecoNPOT_primary", "Reco N(POT), primary = mean(tracker hits, calo disk 1)", "N(POT)", kPOTAxis, true},
-    {"recoNPOT/RecoNPOT_trackerHits", "Reco N(POT) from tracker hits", "N(POT)", kPOTAxis, true},
-    {"recoNPOT/RecoNPOT_caloEnergy", "Reco N(POT) from calorimeter energy", "N(POT)", kPOTAxis, false},
-    {"recoNPOT/RecoNPOT_caloHits", "Reco N(POT) from calorimeter hits", "N(POT)", kPOTAxis, false},
-    {"recoNPOT/RecoNPOT_caloHitsD0", "Reco N(POT) from calorimeter disk 0 hits", "N(POT)", kPOTAxis, false},
-    {"recoNPOT/RecoNPOT_caloHitsD1", "Reco N(POT) from calorimeter disk 1 hits", "N(POT)", kPOTAxis, true},
-    {"recoNPOT/RecoNPOT_caphriHits", "Reco N(POT) from CAPHRI hits", "N(POT)", kPOTAxis, false},
-    {"recoNPOT/RecoNPOT_protonTCs", "Reco N(POT) from proton time clusters", "N(POT)", kPOTAxis, false},
-    {"consistency/EstimatorDiff", "Reco N(POT), tracker hits - calo disk 1", "#DeltaN(POT)", kEstimatorDiffAxis, true},
+    {"observables/NCaloHits",
+     "N(calorimeter hits)",
+     "N(hits)",
+     DQMAxis(100, 0., 5000.),
+     true},
+    {"observables/NCaloHitsD0",
+     "N(calorimeter hits, disk 0)",
+     "N(hits)",
+     DQMAxis(100, 0., 3000.),
+     true},
+    {"observables/NCaloHitsD1",
+     "N(calorimeter hits, disk 1)",
+     "N(hits)",
+     DQMAxis(100, 0., 2000.),
+     true},
+    {"observables/CaloEnergy",
+     "Calorimeter energy",
+     "E (MeV)",
+     DQMAxis(100, 0., 12000.),
+     true},
+    {"observables/NCaphriHits",
+     "N(CAPHRI hits)",
+     "N(hits)",
+     DQMAxis::Counts(0, 29),
+     true},
+    {"observables/NTrackerHits",
+     "N(tracker hits)",
+     "N(hits)",
+     DQMAxis(100, 0., 10000.),
+     true},
+    {"observables/NProtonTCs",
+     "N(proton time clusters)",
+     "N(time clusters)",
+     DQMAxis::Counts(0, 39),
+     true},
+    {"observables/NElectronTCs",
+     "N(electron time clusters)",
+     "N(time clusters)",
+     DQMAxis::Counts(0, 99),
+     true},
+    {"recoNPOT/RecoNPOT_primary",
+     "Reco N(POT), primary = mean(tracker hits, calo disk 1)",
+     "N(POT)",
+     kPOTAxis,
+     true},
+    {"recoNPOT/RecoNPOT_trackerHits",
+     "Reco N(POT) from tracker hits",
+     "N(POT)",
+     kPOTAxis,
+     true},
+    {"recoNPOT/RecoNPOT_caloEnergy",
+     "Reco N(POT) from calorimeter energy",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_caloHits",
+     "Reco N(POT) from calorimeter hits",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_caloHitsD0",
+     "Reco N(POT) from calorimeter disk 0 hits",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_caloHitsD1",
+     "Reco N(POT) from calorimeter disk 1 hits",
+     "N(POT)",
+     kPOTAxis,
+     true},
+    {"recoNPOT/RecoNPOT_caphriHits",
+     "Reco N(POT) from CAPHRI hits",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_protonTCs",
+     "Reco N(POT) from proton time clusters",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"consistency/EstimatorDiff",
+     "Reco N(POT), tracker hits - calo disk 1",
+     "#DeltaN(POT)",
+     kEstimatorDiffAxis,
+     true},
 };
 static_assert(std::size(kQuantities) == LumiDQMClient::kNQuantities,
               "kQuantities must list every LumiDQMClient::Quantity, in order");
@@ -287,12 +355,12 @@ const char* LumiDQMClient::statusString(Status status)
 {
 	switch(status)
 	{
-		case Status::OK:
-			return "OK";
-		case Status::WARN:
-			return "WARN";
-		case Status::FLAG:
-			return "FLAG <<<";
+	case Status::OK:
+		return "OK";
+	case Status::WARN:
+		return "WARN";
+	case Status::FLAG:
+		return "FLAG <<<";
 	}
 	return "UNKNOWN";
 }
@@ -307,8 +375,8 @@ void LumiDQMClient::book()
 		const std::string   label = spec.label;
 		const std::string   mean  = std::string("#LT") + spec.xTitle + "#GT";
 
-		quantityHists_[quantity] =
-		    hists().book1<TH1F>(spec.path, label + ";" + spec.xTitle + ";Events", spec.axis);
+		quantityHists_[quantity] = hists().book1<TH1F>(
+		    spec.path, label + ";" + spec.xTitle + ";Events", spec.axis);
 		if(!spec.trend)
 			continue;
 		blockTrend_[quantity] = &series().book(
@@ -334,20 +402,28 @@ void LumiDQMClient::book()
 	                        kPOTAxis2D,
 	                        kPOTAxis2D);
 
-	entryContent_ = hists().book1<TH1F>(
-	    "input/EntryContent", "Lumi-stream events carrying each product;;Events", DQMAxis::Counts(0, 4));
-	labelBins(entryContent_, {"calo", "tracker", "proton TCs", "electron TCs", "event header"});
+	entryContent_ =
+	    hists().book1<TH1F>("input/EntryContent",
+	                        "Lumi-stream events carrying each product;;Events",
+	                        DQMAxis::Counts(0, 4));
+	labelBins(entryContent_,
+	          {"calo", "tracker", "proton TCs", "electron TCs", "event header"});
 
 	spillFlag_ = hists().book1<TH1F>(
 	    "spill/SpillFlag", "Event-header spill flag;;Events", DQMAxis::Counts(0, 1));
 	labelBins(spillFlag_, {"off spill", "on spill"});
-	recoPrimaryOnSpill_ = hists().book1<TH1F>(
-	    "spill/RecoNPOT_primary_onSpill", "Primary reco N(POT), on spill;N(POT);Events", kPOTAxis);
-	recoPrimaryOffSpill_ = hists().book1<TH1F>(
-	    "spill/RecoNPOT_primary_offSpill", "Primary reco N(POT), off spill;N(POT);Events", kPOTAxis);
+	recoPrimaryOnSpill_ =
+	    hists().book1<TH1F>("spill/RecoNPOT_primary_onSpill",
+	                        "Primary reco N(POT), on spill;N(POT);Events",
+	                        kPOTAxis);
+	recoPrimaryOffSpill_ =
+	    hists().book1<TH1F>("spill/RecoNPOT_primary_offSpill",
+	                        "Primary reco N(POT), off spill;N(POT);Events",
+	                        kPOTAxis);
 
-	subRunStatus_ = hists().book1<TH1F>(
-	    "subrun_summary/SubRunStatus", "Sub-run DQM status;;Sub-runs", DQMAxis::Counts(0, 2));
+	subRunStatus_ = hists().book1<TH1F>("subrun_summary/SubRunStatus",
+	                                    "Sub-run DQM status;;Sub-runs",
+	                                    DQMAxis::Counts(0, 2));
 	labelBins(subRunStatus_, {"OK", "WARN", "FLAG"});
 
 	const std::size_t maxPoints = settings_.maxGraphPoints;
@@ -355,8 +431,9 @@ void LumiDQMClient::book()
 	    &series().book("subrun_trend/SubRunStatus_vs_subrun",
 	                   "DQM status per sub-run;Sub-run;Status (0=OK 1=WARN 2=FLAG)",
 	                   maxPoints);
-	nEventsVsSubRun_ = &series().book(
-	    "subrun_trend/NEvents_vs_subrun", "Lumi-stream events per sub-run;Sub-run;N(events)", maxPoints);
+	nEventsVsSubRun_ = &series().book("subrun_trend/NEvents_vs_subrun",
+	                                  "Lumi-stream events per sub-run;Sub-run;N(events)",
+	                                  maxPoints);
 	onSpillFractionVsSubRun_ =
 	    &series().book("subrun_trend/OnSpillFraction_vs_subrun",
 	                   "Fraction of events on spill (event header);Sub-run;Fraction",
@@ -366,11 +443,11 @@ void LumiDQMClient::book()
 	                   "Primary reco N(POT) summed over the run;Sub-run;#SigmaN(POT)",
 	                   maxPoints);
 	if(settings_.muonStopsPerPOT > 0.)
-		muonStopsVsSubRun_ = &series().book(
-		    "subrun_trend/MuonStops_vs_subrun",
-		    "Stopped muons over the run (" + formatNumber(settings_.muonStopsPerPOT) +
-		        " per POT);Sub-run;N(stopped #mu)",
-		    maxPoints);
+		muonStopsVsSubRun_ = &series().book("subrun_trend/MuonStops_vs_subrun",
+		                                    "Stopped muons over the run (" +
+		                                        formatNumber(settings_.muonStopsPerPOT) +
+		                                        " per POT);Sub-run;N(stopped #mu)",
+		                                    maxPoints);
 }
 
 LumiDQMClient::Values LumiDQMClient::compute(const LumiEntry& entry)
@@ -378,17 +455,17 @@ LumiDQMClient::Values LumiDQMClient::compute(const LumiEntry& entry)
 	Values values;
 	if(const IntensityInfoCalo* calo = entry.calo)
 	{
-		const int nCaphri            = static_cast<int>(calo->nCaphriHits());
-		values[kNCaloHits]           = calo->nCaloHits();
-		values[kNCaloHitsD0]         = calo->nCaloHitsD0();
-		values[kNCaloHitsD1]         = calo->nCaloHitsD1();
-		values[kCaloEnergy]          = calo->caloEnergy();
-		values[kNCaphriHits]         = nCaphri;
-		values[kRecoCaloEnergy]      = RecoNPOT::POTfromCaloEnergy(calo->caloEnergy());
-		values[kRecoCaloHits]        = RecoNPOT::POTfromCaloHits(calo->nCaloHits());
-		values[kRecoCaloHitsD0]      = RecoNPOT::POTfromnHitsD0(calo->nCaloHitsD0());
-		values[kRecoCaloHitsD1]      = RecoNPOT::POTfromnHitsD1(calo->nCaloHitsD1());
-		values[kRecoCaphriHits]      = RecoNPOT::POTfromCAPHRI(nCaphri);
+		const int nCaphri       = static_cast<int>(calo->nCaphriHits());
+		values[kNCaloHits]      = calo->nCaloHits();
+		values[kNCaloHitsD0]    = calo->nCaloHitsD0();
+		values[kNCaloHitsD1]    = calo->nCaloHitsD1();
+		values[kCaloEnergy]     = calo->caloEnergy();
+		values[kNCaphriHits]    = nCaphri;
+		values[kRecoCaloEnergy] = RecoNPOT::POTfromCaloEnergy(calo->caloEnergy());
+		values[kRecoCaloHits]   = RecoNPOT::POTfromCaloHits(calo->nCaloHits());
+		values[kRecoCaloHitsD0] = RecoNPOT::POTfromnHitsD0(calo->nCaloHitsD0());
+		values[kRecoCaloHitsD1] = RecoNPOT::POTfromnHitsD1(calo->nCaloHitsD1());
+		values[kRecoCaphriHits] = RecoNPOT::POTfromCAPHRI(nCaphri);
 	}
 	if(const IntensityInfoTrackerHits* tracker = entry.tracker)
 	{
@@ -405,7 +482,8 @@ LumiDQMClient::Values LumiDQMClient::compute(const LumiEntry& entry)
 		values[kNElectronTCs] = electronClusters->nTCs();
 	if(values[kRecoTrackerHits] && values[kRecoCaloHitsD1])
 	{
-		values[kRecoPrimary]    = (*values[kRecoTrackerHits] + *values[kRecoCaloHitsD1]) / 2.;
+		values[kRecoPrimary] =
+		    (*values[kRecoTrackerHits] + *values[kRecoCaloHitsD1]) / 2.;
 		values[kEstimatorDiff] = *values[kRecoTrackerHits] - *values[kRecoCaloHitsD1];
 	}
 	return values;
@@ -447,7 +525,8 @@ void LumiDQMClient::Fill(const LumiEntry& entry)
 		if(onSpill)
 			++subRunOnSpillEvents_;
 		if(values[kRecoPrimary])
-			(onSpill ? recoPrimaryOnSpill_ : recoPrimaryOffSpill_).Fill(*values[kRecoPrimary]);
+			(onSpill ? recoPrimaryOnSpill_ : recoPrimaryOffSpill_)
+			    .Fill(*values[kRecoPrimary]);
 		// No beam off spill: with onSpillOnly these events stay out of the means,
 		// the sub-run status and the integrated N(POT)
 		if(settings_.onSpillOnly && !onSpill)
@@ -467,12 +546,13 @@ void LumiDQMClient::Fill(const LumiEntry& entry)
 	blockEvents_ = 0;
 }
 
-LumiDQMClient::Status LumiDQMClient::evaluateSubRun(std::vector<std::string>& reasons) const
+LumiDQMClient::Status LumiDQMClient::evaluateSubRun(
+    std::vector<std::string>& reasons) const
 {
 	Status status = Status::OK;
 	auto   flag   = [&](const std::string& why) {
-		status = Status::FLAG;
-		reasons.push_back("[FLAG] " + why);
+        status = Status::FLAG;
+        reasons.push_back("[FLAG] " + why);
 	};
 	auto warn = [&](const std::string& why) {
 		if(status == Status::OK)
@@ -482,30 +562,52 @@ LumiDQMClient::Status LumiDQMClient::evaluateSubRun(std::vector<std::string>& re
 
 	if(subRunAveragedEvents_ == 0)
 	{
-		flag(settings_.onSpillOnly ? "no on-spill lumi-stream events" : "no lumi-stream events");
+		flag(settings_.onSpillOnly ? "no on-spill lumi-stream events"
+		                           : "no lumi-stream events");
 		return status;
 	}
 
 	// low = FLAG (dead detector or no beam), high = WARN (noisy or unusually intense)
-	auto checkRange = [&](std::size_t quantity, double low, double high, const char* what, const char* lowKey, const char* highKey) {
+	auto checkRange = [&](std::size_t quantity,
+	                      double      low,
+	                      double      high,
+	                      const char* what,
+	                      const char* lowKey,
+	                      const char* highKey) {
 		const auto mean = subRunSums_.mean(quantity);
 		if(!mean)
 			flag(std::string("no ") + what + " information");
 		else if(*mean < low)
-			flag("mean " + std::string(what) + " " + formatNumber(*mean) + " below " + lowKey +
-			     " (" + formatNumber(low) + ")");
+			flag("mean " + std::string(what) + " " + formatNumber(*mean) + " below " +
+			     lowKey + " (" + formatNumber(low) + ")");
 		else if(*mean > high)
-			warn("mean " + std::string(what) + " " + formatNumber(*mean) + " above " + highKey +
-			     " (" + formatNumber(high) + ")");
+			warn("mean " + std::string(what) + " " + formatNumber(*mean) + " above " +
+			     highKey + " (" + formatNumber(high) + ")");
 	};
-	checkRange(kRecoPrimary, settings_.minPOT, settings_.maxPOT, "primary reco N(POT)", "minPOTthreshold", "maxPOTthreshold");
-	checkRange(kNCaloHits, settings_.minCaloHits, settings_.maxCaloHits, "N(calo hits)", "minCaloHits", "maxCaloHits");
-	checkRange(kNTrackerHits, settings_.minTrackerHits, settings_.maxTrackerHits, "N(tracker hits)", "minTrackerHits", "maxTrackerHits");
+	checkRange(kRecoPrimary,
+	           settings_.minPOT,
+	           settings_.maxPOT,
+	           "primary reco N(POT)",
+	           "minPOTthreshold",
+	           "maxPOTthreshold");
+	checkRange(kNCaloHits,
+	           settings_.minCaloHits,
+	           settings_.maxCaloHits,
+	           "N(calo hits)",
+	           "minCaloHits",
+	           "maxCaloHits");
+	checkRange(kNTrackerHits,
+	           settings_.minTrackerHits,
+	           settings_.maxTrackerHits,
+	           "N(tracker hits)",
+	           "minTrackerHits",
+	           "maxTrackerHits");
 
 	const auto diff = subRunSums_.mean(kEstimatorDiff);
 	if(diff && std::abs(*diff) > settings_.maxEstimatorDiff)
-		warn("mean estimator difference " + formatNumber(*diff) + " beyond maxEstimatorDiff (" +
-		     formatNumber(settings_.maxEstimatorDiff) + ")");
+		warn("mean estimator difference " + formatNumber(*diff) +
+		     " beyond maxEstimatorDiff (" + formatNumber(settings_.maxEstimatorDiff) +
+		     ")");
 	return status;
 }
 
@@ -535,25 +637,27 @@ void LumiDQMClient::endSubRun()
 	clearSubRun();
 }
 
-void LumiDQMClient::printSubRunSummary(Status status, const std::vector<std::string>& reasons) const
+void LumiDQMClient::printSubRunSummary(Status                          status,
+                                       const std::vector<std::string>& reasons) const
 {
 	std::ostringstream out;
 	out << "\n===================================================\n"
 	    << "  LumiDQM sub-run summary: run " << run() << " sub-run " << subrun() << "\n"
 	    << "  Events                  : " << subRunEvents_ << " (with header "
-	    << subRunEventsWithHeader_ << ", on spill " << subRunOnSpillEvents_ << ", averaged "
-	    << subRunAveragedEvents_ << ")\n";
+	    << subRunEventsWithHeader_ << ", on spill " << subRunOnSpillEvents_
+	    << ", averaged " << subRunAveragedEvents_ << ")\n";
 	for(std::size_t quantity = 0; quantity < kNQuantities; ++quantity)
 	{
 		const auto mean = subRunSums_.mean(quantity);
 		out << "  " << std::left << std::setw(32) << leafName(kQuantities[quantity].path)
 		    << ": " << (mean ? formatNumber(*mean) : "n/a") << "\n";
 	}
-	out << "  " << std::setw(32) << "Run integrated reco N(POT)" << ": "
-	    << formatNumber(runIntegratedPOT_) << "\n";
+	out << "  " << std::setw(32) << "Run integrated reco N(POT)"
+	    << ": " << formatNumber(runIntegratedPOT_) << "\n";
 	if(settings_.muonStopsPerPOT > 0.)
-		out << "  " << std::setw(32) << "Run stopped muons" << ": "
-		    << formatNumber(runIntegratedPOT_ * settings_.muonStopsPerPOT) << "\n";
+		out << "  " << std::setw(32) << "Run stopped muons"
+		    << ": " << formatNumber(runIntegratedPOT_ * settings_.muonStopsPerPOT)
+		    << "\n";
 	out << "  STATUS                  : " << statusString(status) << "\n";
 	for(const std::string& reason : reasons)
 		out << "    " << reason << "\n";
@@ -591,34 +695,53 @@ class LumiDQM : public art::EDAnalyzer
 		using Comment = fhicl::Comment;
 
 		fhicl::Atom<int> diagLevel{
-		    Name("diagLevel"), Comment("0 = sub-run summary only, 1 = input per fill, 2 = per source"), 0};
+		    Name("diagLevel"),
+		    Comment("0 = sub-run summary only, 1 = input per fill, 2 = per source"),
+		    0};
 
 		// Sub-run status. Below a minimum is FLAG, above a maximum is WARN.
 		fhicl::Atom<double> minPOTthreshold{
-		    Name("minPOTthreshold"), Comment("FLAG if mean primary reco N(POT) is below this -- beam dropout"), 1.e6};
+		    Name("minPOTthreshold"),
+		    Comment("FLAG if mean primary reco N(POT) is below this -- beam dropout"),
+		    1.e6};
 		fhicl::Atom<double> maxPOTthreshold{
-		    Name("maxPOTthreshold"), Comment("WARN if mean primary reco N(POT) is above this"), 2.e8};
+		    Name("maxPOTthreshold"),
+		    Comment("WARN if mean primary reco N(POT) is above this"),
+		    2.e8};
 		fhicl::Atom<double> maxEstimatorDiff{
-		    Name("maxEstimatorDiff"), Comment("WARN if |mean(tracker - calo disk 1 N(POT))| is above this"), 5.e6};
+		    Name("maxEstimatorDiff"),
+		    Comment("WARN if |mean(tracker - calo disk 1 N(POT))| is above this"),
+		    5.e6};
 		fhicl::Atom<int> minCaloHits{
-		    Name("minCaloHits"), Comment("FLAG if mean N(calo hits) is below this -- dead calorimeter"), 10};
+		    Name("minCaloHits"),
+		    Comment("FLAG if mean N(calo hits) is below this -- dead calorimeter"),
+		    10};
 		fhicl::Atom<int> maxCaloHits{
-		    Name("maxCaloHits"), Comment("WARN if mean N(calo hits) is above this -- noisy calorimeter"), 8000};
+		    Name("maxCaloHits"),
+		    Comment("WARN if mean N(calo hits) is above this -- noisy calorimeter"),
+		    8000};
 		fhicl::Atom<int> minTrackerHits{
-		    Name("minTrackerHits"), Comment("FLAG if mean N(tracker hits) is below this -- dead tracker"), 10};
+		    Name("minTrackerHits"),
+		    Comment("FLAG if mean N(tracker hits) is below this -- dead tracker"),
+		    10};
 		fhicl::Atom<int> maxTrackerHits{
-		    Name("maxTrackerHits"), Comment("WARN if mean N(tracker hits) is above this -- noisy tracker"), 12000};
+		    Name("maxTrackerHits"),
+		    Comment("WARN if mean N(tracker hits) is above this -- noisy tracker"),
+		    12000};
 		fhicl::Atom<bool> onSpillOnly{
 		    Name("onSpillOnly"),
-		    Comment("leave events whose header says off spill out of the means, status and "
-		            "integrated N(POT); events without a header always count"),
+		    Comment(
+		        "leave events whose header says off spill out of the means, status and "
+		        "integrated N(POT); events without a header always count"),
 		    false};
 
 		// Trend graphs
 		fhicl::Atom<int> nEventsPerBin{
 		    Name("nEventsPerBin"), Comment("events per point of the trend/ graphs"), 500};
 		fhicl::Atom<int> maxGraphPoints{
-		    Name("maxGraphPoints"), Comment("points kept per graph; the oldest is dropped beyond this"), 2000};
+		    Name("maxGraphPoints"),
+		    Comment("points kept per graph; the oldest is dropped beyond this"),
+		    2000};
 		fhicl::Atom<double> muonStopsPerPOT{
 		    Name("muonStopsPerPOT"),
 		    Comment("stopped muons per POT for the muon-stop graph (inconel production "
@@ -626,15 +749,18 @@ class LumiDQM : public art::EDAnalyzer
 		    7.e-4};
 
 		// Sending, read by DQMPublisher
-		fhicl::Atom<std::string> address{Name("address"), Comment("HistoSender address"), "localhost"};
-		fhicl::Atom<int>         port{Name("port"), Comment("HistoSender port"), 6000};
-		fhicl::Atom<bool>        sendHists{Name("sendHists"), Comment("send to the visualizer"), true};
-		fhicl::Atom<double>      sendIntervalSec{
+		fhicl::Atom<std::string> address{
+		    Name("address"), Comment("HistoSender address"), "localhost"};
+		fhicl::Atom<int>  port{Name("port"), Comment("HistoSender port"), 6000};
+		fhicl::Atom<bool> sendHists{
+		    Name("sendHists"), Comment("send to the visualizer"), true};
+		fhicl::Atom<double> sendIntervalSec{
 		    Name("sendIntervalSec"), Comment("minimum seconds between sends"), 0.5};
 		fhicl::OptionalTable<DQMHistSetFhicl> hists{
 		    Name("hists"),
-		    Comment("copies and publishing (Offline/DQMHelpers/README.md); omit to publish "
-		            "every histogram grouped by directory, with live graphs")};
+		    Comment(
+		        "copies and publishing (Offline/DQMHelpers/README.md); omit to publish "
+		        "every histogram grouped by directory, with live graphs")};
 	};
 	using Parameters = art::EDAnalyzer::Table<Config>;
 
@@ -649,7 +775,7 @@ class LumiDQM : public art::EDAnalyzer
 	void endJob() override;
 
 	// Fill from the lumi-stream products of an event or a sub-run
-	template <class Principal>
+	template<class Principal>
 	void fillFrom(const Principal& principal, const char* where);
 
 	int               diagLevel_;
@@ -714,11 +840,11 @@ bool endsWith(const std::string& text, const std::string& suffix)
 // products are index-aligned, so element i of each lands in the same LumiEntry.
 // Products sharing a type are told apart by an instance-name suffix: only handles
 // ending in `suffix` are taken, and the suffix is dropped from the source key.
-template <class Collection>
-void collect(const std::vector<art::Handle<Collection>>&  handles,
+template<class Collection>
+void collect(const std::vector<art::Handle<Collection>>& handles,
              const typename Collection::value_type* LumiEntry::*member,
-             Sources&                                      sources,
-             const std::string&                            suffix = "")
+             Sources&                                           sources,
+             const std::string&                                 suffix = "")
 {
 	for(const auto& handle : handles)
 	{
@@ -729,8 +855,8 @@ void collect(const std::vector<art::Handle<Collection>>&  handles,
 		if(!endsWith(instance, suffix))
 			continue;
 		auto& entries = sources[provenance.moduleLabel() + ":" +
-		                        instance.substr(0, instance.size() - suffix.size()) + ":" +
-		                        provenance.processName()];
+		                        instance.substr(0, instance.size() - suffix.size()) +
+		                        ":" + provenance.processName()];
 		if(entries.size() < handle->size())
 			entries.resize(handle->size());
 		for(std::size_t i = 0; i < handle->size(); ++i)
@@ -759,7 +885,8 @@ void LumiDQM::beginJob()
 void LumiDQM::beginRun(const art::Run& run)
 {
 	// The DQM art process can outlive a run; a new run must not inherit the last one
-	std::cout << "LumiDQM: run " << run.run() << ": resetting histograms and graphs" << std::endl;
+	std::cout << "LumiDQM: run " << run.run() << ": resetting histograms and graphs"
+	          << std::endl;
 	dqm_.ResetForNewRun();
 }
 
@@ -791,15 +918,18 @@ void LumiDQM::endJob()
 	publisher_.send();
 	publisher_.logPublished();
 	publisher_.disconnect();
-	std::cout << "LumiDQM: processed " << dqm_.nEvents() << " lumi-stream events" << std::endl;
+	std::cout << "LumiDQM: processed " << dqm_.nEvents() << " lumi-stream events"
+	          << std::endl;
 }
 
-template <class Principal>
+template<class Principal>
 void LumiDQM::fillFrom(const Principal& principal, const char* where)
 {
 	Sources sources;
 	collect(principal.template getMany<IntensityInfosCalo>(), &LumiEntry::calo, sources);
-	collect(principal.template getMany<IntensityInfosTrackerHits>(), &LumiEntry::tracker, sources);
+	collect(principal.template getMany<IntensityInfosTrackerHits>(),
+	        &LumiEntry::tracker,
+	        sources);
 	collect(principal.template getMany<EventHeaders>(), &LumiEntry::header, sources);
 	const auto clusterHandles = principal.template getMany<IntensityInfosTimeCluster>();
 	collect(clusterHandles, &LumiEntry::protonClusters, sources, "proton");
@@ -812,9 +942,11 @@ void LumiDQM::fillFrom(const Principal& principal, const char* where)
 			const std::string& instance = handle.provenance()->productInstanceName();
 			if(!endsWith(instance, "proton") && !endsWith(instance, "electron"))
 			{
-				std::cout << "LumiDQM: ignoring time-cluster product with instance \"" << instance
-				          << "\": neither proton nor electron (old single-tag lumi stream?)"
-				          << std::endl;
+				std::cout
+				    << "LumiDQM: ignoring time-cluster product with instance \""
+				    << instance
+				    << "\": neither proton nor electron (old single-tag lumi stream?)"
+				    << std::endl;
 				warnedUnknownClusters_ = true;
 			}
 		}
@@ -832,16 +964,20 @@ void LumiDQM::fillFrom(const Principal& principal, const char* where)
 
 	// Each writing app has its own source; put their events back in EWT order so the
 	// block trend follows the beam rather than the order of the sources
-	const bool allHaveHeaders = std::all_of(
-	    entries.begin(), entries.end(), [](const LumiEntry& entry) { return entry.header != nullptr; });
+	const bool allHaveHeaders =
+	    std::all_of(entries.begin(), entries.end(), [](const LumiEntry& entry) {
+		    return entry.header != nullptr;
+	    });
 	if(allHaveHeaders)
-		std::stable_sort(entries.begin(), entries.end(), [](const LumiEntry& a, const LumiEntry& b) {
-			return a.header->ewt < b.header->ewt;
-		});
+		std::stable_sort(
+		    entries.begin(), entries.end(), [](const LumiEntry& a, const LumiEntry& b) {
+			    return a.header->ewt < b.header->ewt;
+		    });
 
 	if(diagLevel_ > 0)
-		std::cout << "LumiDQM: " << where << " " << principal.id() << ": " << entries.size()
-		          << " events from " << sources.size() << " source(s)" << std::endl;
+		std::cout << "LumiDQM: " << where << " " << principal.id() << ": "
+		          << entries.size() << " events from " << sources.size() << " source(s)"
+		          << std::endl;
 	for(const LumiEntry& entry : entries)
 		dqm_.Fill(entry);
 }

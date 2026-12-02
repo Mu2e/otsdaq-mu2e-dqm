@@ -37,7 +37,8 @@ inline unsigned long long RecoNPOT::POTfromCaloEnergy(const double caloEnergy)
 	if(caloEnergy < 0.)
 		return 0;
 	return toPOT(679158. + 12713.9 * std::pow(caloEnergy, 1) +
-	             0.250061 * std::pow(caloEnergy, 2) + 3.70049e-06 * std::pow(caloEnergy, 3));
+	             0.250061 * std::pow(caloEnergy, 2) +
+	             3.70049e-06 * std::pow(caloEnergy, 3));
 }
 
 inline unsigned long long RecoNPOT::POTfromTrackerHits(const int trackerHits)
@@ -71,8 +72,8 @@ inline unsigned long long RecoNPOT::POTfromCaloHits(const int nHits)
 	if(nHits < 0)
 		return 0;
 	if(nHits <= 2187.5)
-		return toPOT(496841 + 25110.2 * std::pow(nHits, 1) + 1.46611 * std::pow(nHits, 2) +
-		             0.000210587 * std::pow(nHits, 3));
+		return toPOT(496841 + 25110.2 * std::pow(nHits, 1) +
+		             1.46611 * std::pow(nHits, 2) + 0.000210587 * std::pow(nHits, 3));
 	return toPOT(-3.96376e+07 + 71761.3 * std::pow(nHits, 1) -
 	             16.9264 * std::pow(nHits, 2) + 0.00270155 * std::pow(nHits, 3));
 }
@@ -89,8 +90,8 @@ inline unsigned long long RecoNPOT::POTfromnHitsD0(const int ncaloD0)
 {
 	if(ncaloD0 < 0)
 		return 0;
-	return toPOT(-138326 + 40566.5 * std::pow(ncaloD0, 1) + -3.81144 * std::pow(ncaloD0, 2) +
-	             0.00415502 * std::pow(ncaloD0, 3));
+	return toPOT(-138326 + 40566.5 * std::pow(ncaloD0, 1) +
+	             -3.81144 * std::pow(ncaloD0, 2) + 0.00415502 * std::pow(ncaloD0, 3));
 }
 
 inline unsigned long long RecoNPOT::POTfromnHitsD1(const int ncaloD1)
