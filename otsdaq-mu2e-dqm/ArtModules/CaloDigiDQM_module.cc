@@ -88,9 +88,7 @@ namespace mu2e
 namespace
 {
 TString channelLabel(int boardID, int chanID, int rawId, int sipmId)
-{
-	return Form("B%03d C%02d (raw: %d, offline: %d)", boardID, chanID, rawId, sipmId);
-}
+{ return Form("B%03d C%02d (raw: %d, offline: %d)", boardID, chanID, rawId, sipmId); }
 
 void styleStatusBar(TH1* h)
 {
@@ -360,14 +358,10 @@ class CaloDigiDQM : public art::EDAnalyzer
 	}
 
 	static int encodeSparse(int boardID, int chanID)
-	{
-		return boardID * kSparseStride + chanID;
-	}
+	{ return boardID * kSparseStride + chanID; }
 
 	static int encodeDense(int boardID, int chanID)
-	{
-		return boardID * kChannelsPerBoard + chanID;
-	}
+	{ return boardID * kChannelsPerBoard + chanID; }
 
 	struct EncodedAxisConfig
 	{
@@ -409,9 +403,7 @@ class CaloDigiDQM : public art::EDAnalyzer
 	static int chanFromEncoded(int enc) { return enc % kChannelsPerBoard; }
 
 	static int boardIdFromDiskAndLocal(int disk, int blocal)
-	{
-		return boardMinForDisk(disk) + blocal;
-	}
+	{ return boardMinForDisk(disk) + blocal; }
 
 	// -----------------------
 	// Skip / issue instrumentation
@@ -618,9 +610,7 @@ class CaloDigiDQM : public art::EDAnalyzer
 	static constexpr int kBoardTrendNBins = 400;
 
 	static int boardTrendBin(int eventBlock)
-	{
-		return std::min(eventBlock / kBoardTrendMerge, kBoardTrendNBins - 1);
-	}
+	{ return std::min(eventBlock / kBoardTrendMerge, kBoardTrendNBins - 1); }
 
 	// Badness is a bounded heuristic score, not a probability.
 	// Multiple issues can accumulate and are clamped to 1.0.
@@ -693,9 +683,7 @@ class CaloDigiDQM : public art::EDAnalyzer
 		int    nLaserAmp{0};
 
 		double meanLaserAmp() const
-		{
-			return nLaserAmp > 0 ? sumLaserAmp / (double)nLaserAmp : 0.0;
-		}
+		{ return nLaserAmp > 0 ? sumLaserAmp / (double)nLaserAmp : 0.0; }
 	};
 
 	struct SipmFeat
@@ -988,9 +976,7 @@ class CaloDigiDQM : public art::EDAnalyzer
 	static constexpr int kMaxCrystalIdForMaps_ = (kMaxSipmIdForMaps_ + 1) / 2;
 
 	static bool validIndexedSipmId(int sid)
-	{
-		return sid >= 0 && sid < kMaxSipmIdForMaps_;
-	}
+	{ return sid >= 0 && sid < kMaxSipmIdForMaps_; }
 
 	bool     warnedOutOfRangeSipmId_{false};
 	uint64_t nOutOfRangeSipmId_{0};
@@ -2293,7 +2279,7 @@ void CaloDigiDQM::bookGlobalHistograms()
 
 	const int sizeMax = std::max(10, kWaveformSizeHistMax);
 	h_waveform_size_  = globalDir_->make<TH1F>(
-        "h_waveform_size", "Waveform size distribution", sizeMax, 0, sizeMax);
+	    "h_waveform_size", "Waveform size distribution", sizeMax, 0, sizeMax);
 	h_waveform_size_->GetXaxis()->SetTitle("waveform.size() [samples]");
 	h_waveform_size_->GetYaxis()->SetTitle("Count");
 

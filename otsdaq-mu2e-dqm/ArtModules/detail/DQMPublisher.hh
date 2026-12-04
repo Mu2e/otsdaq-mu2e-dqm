@@ -140,9 +140,7 @@ class DQMPublisher
 
   private:
 	std::string folder(const std::string& group) const
-	{
-		return prefix_ + "/" + group + ":replace";
-	}
+	{ return prefix_ + "/" + group + ":replace"; }
 
 	// All clients' published copies, merged by group.
 	std::map<std::string, std::vector<TH1*>> published() const

@@ -19,8 +19,8 @@ namespace ots
 class CaloSiDETDQMHistoContainer
 {
   public:
-	CaloSiDETDQMHistoContainer(){};
-	virtual ~CaloSiDETDQMHistoContainer(void){};
+	CaloSiDETDQMHistoContainer() {};
+	virtual ~CaloSiDETDQMHistoContainer(void) {};
 	struct InfoHist_
 	{
 		TH1F*       _Hist;
