@@ -14,9 +14,9 @@ namespace ots
 class ProtoTypeHistos
 {
   public:
-	ProtoTypeHistos(const std::string Title) : _title(Title){};
-	ProtoTypeHistos(){};
-	virtual ~ProtoTypeHistos(void){};
+	ProtoTypeHistos(const std::string Title) : _title(Title) {};
+	ProtoTypeHistos() {};
+	virtual ~ProtoTypeHistos(void) {};
 	struct summaryInfoHist_
 	{
 		TH1F* _FirstHist;

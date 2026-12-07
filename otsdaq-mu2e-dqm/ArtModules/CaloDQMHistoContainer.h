@@ -15,8 +15,8 @@ namespace ots
 class CaloDQMHistoContainer
 {
   public:
-	CaloDQMHistoContainer(){};
-	virtual ~CaloDQMHistoContainer(void){};
+	CaloDQMHistoContainer() {};
+	virtual ~CaloDQMHistoContainer(void) {};
 	struct summaryInfoHist_
 	{
 		TH1F* _Hist;

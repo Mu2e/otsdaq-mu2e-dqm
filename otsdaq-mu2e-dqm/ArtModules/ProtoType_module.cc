@@ -179,9 +179,7 @@ void ots::ProtoType::analyze(art::Event const& event)
 }
 
 void ots::ProtoType::endJob()
-{
-	TLOG_INFO("ProtType- EndingJob") << "Completed" << TLOG_ENDL;
-}
+{ TLOG_INFO("ProtType- EndingJob") << "Completed" << TLOG_ENDL; }
 
 void ots::ProtoType::beginRun(const art::Run& run) {}
 

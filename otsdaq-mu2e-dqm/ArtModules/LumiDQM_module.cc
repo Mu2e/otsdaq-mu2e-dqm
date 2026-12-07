@@ -352,15 +352,15 @@ void LumiDQM::beginJob()
 	                                           0.,
 	                                           maxPOT);
 	_RecoNPOT_caloEnergy  = dirReco.make<TH1F>("RecoNPOT_caloEnergy",
-                                              "RecoNPOT from calo energy;N(POT);Events",
-                                              100,
-                                              0.,
-                                              maxPOT);
-	_RecoNPOT_caloHits    = dirReco.make<TH1F>("RecoNPOT_caloHits",
-                                            "RecoNPOT from total calo hits;N(POT);Events",
-                                            100,
-                                            0.,
-                                            maxPOT);
+	                                           "RecoNPOT from calo energy;N(POT);Events",
+	                                           100,
+	                                           0.,
+	                                           maxPOT);
+	_RecoNPOT_caloHits = dirReco.make<TH1F>("RecoNPOT_caloHits",
+	                                        "RecoNPOT from total calo hits;N(POT);Events",
+	                                        100,
+	                                        0.,
+	                                        maxPOT);
 	_RecoNPOT_caloHitsD0 =
 	    dirReco.make<TH1F>("RecoNPOT_caloHitsD0",
 	                       "RecoNPOT from calo hits disk 0;N(POT);Events",
@@ -737,7 +737,7 @@ void LumiDQM::endSubRun(const art::SubRun& sr)
 
 	const double       avgNCaloHits_ = _acc.sumNCaloHits / n;
 	const SubRunStatus status        = evaluateSubRunStatus(
-        avgRecoNPOT_primary, avgNCaloHits_, avgNTrackerHits_, estimatorDiff_);
+	    avgRecoNPOT_primary, avgNCaloHits_, avgNTrackerHits_, estimatorDiff_);
 
 	_SubRunStatus->SetBinContent(_subrunGraphIndex, static_cast<int>(status));
 	_AvgRecoNPOT_perSubRun->SetBinContent(_subrunGraphIndex, avgRecoNPOT_primary);

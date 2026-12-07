@@ -15,8 +15,8 @@ namespace ots
 class TriggerDQMHistoContainer
 {
   public:
-	TriggerDQMHistoContainer(){};
-	virtual ~TriggerDQMHistoContainer(void){};
+	TriggerDQMHistoContainer() {};
+	virtual ~TriggerDQMHistoContainer(void) {};
 	struct summaryInfoHist_
 	{
 		TH1F* _Hist;
