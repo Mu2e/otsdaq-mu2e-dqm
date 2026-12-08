@@ -15,8 +15,8 @@ namespace ots
 class SimpleDQMHistoContainer
 {
   public:
-	SimpleDQMHistoContainer(){};
-	virtual ~SimpleDQMHistoContainer(void){};
+	SimpleDQMHistoContainer() {};
+	virtual ~SimpleDQMHistoContainer(void) {};
 	struct summaryInfoHist_
 	{
 		TH1F* _Hist;

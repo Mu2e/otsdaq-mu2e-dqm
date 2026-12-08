@@ -20,8 +20,8 @@ namespace ots
 class CaloIERCDQMHistoContainer
 {
   public:
-	CaloIERCDQMHistoContainer(){};
-	virtual ~CaloIERCDQMHistoContainer(void){};
+	CaloIERCDQMHistoContainer() {};
+	virtual ~CaloIERCDQMHistoContainer(void) {};
 	struct InfoHist_
 	{
 		TH1F* _Hist;

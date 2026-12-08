@@ -82,11 +82,11 @@ class TrackerHitOccupancy : public art::EDAnalyzer
 		art::ServiceHandle<art::TFileService> fs;
 		auto runDir = fs->mkdir("run_" + std::to_string(run.run()));
 		events_     = runDir.make<TH1D>(
-            "Events",
-            "Monitored events (including zero-hit events);Counter;Events",
-            1,
-            0.,
-            1.);
+		    "Events",
+		    "Monitored events (including zero-hit events);Counter;Events",
+		    1,
+		    0.,
+		    1.);
 		eventDelta_.reset(static_cast<TH1D*>(events_->Clone()));
 		eventDelta_->SetDirectory(nullptr);
 		for(unsigned plane = 0; plane < mu2e::StrawId::_nplanes; ++plane)

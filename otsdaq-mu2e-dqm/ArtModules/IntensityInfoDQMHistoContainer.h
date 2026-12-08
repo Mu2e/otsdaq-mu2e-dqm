@@ -15,8 +15,8 @@ namespace ots
 class IntensityInfoDQMHistoContainer
 {
   public:
-	IntensityInfoDQMHistoContainer(){};
-	virtual ~IntensityInfoDQMHistoContainer(void){};
+	IntensityInfoDQMHistoContainer() {};
+	virtual ~IntensityInfoDQMHistoContainer(void) {};
 	struct summaryInfoHist_
 	{
 		TH1F* _Hist;
