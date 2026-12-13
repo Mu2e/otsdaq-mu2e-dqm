@@ -550,9 +550,10 @@ LumiDQMClient::Status LumiDQMClient::evaluateSubRun(
     std::vector<std::string>& reasons) const
 {
 	Status status = Status::OK;
-	auto   flag   = [&](const std::string& why) {
-        status = Status::FLAG;
-        reasons.push_back("[FLAG] " + why);
+
+	auto flag = [&](const std::string& why) {
+		status = Status::FLAG;
+		reasons.push_back("[FLAG] " + why);
 	};
 	auto warn = [&](const std::string& why) {
 		if(status == Status::OK)
@@ -842,9 +843,9 @@ bool endsWith(const std::string& text, const std::string& suffix)
 // ending in `suffix` are taken, and the suffix is dropped from the source key.
 template<class Collection>
 void collect(const std::vector<art::Handle<Collection>>& handles,
-             const typename Collection::value_type* LumiEntry::*member,
-             Sources&                                           sources,
-             const std::string&                                 suffix = "")
+             const typename Collection::value_type* LumiEntry::* member,
+             Sources&                                            sources,
+             const std::string&                                  suffix = "")
 {
 	for(const auto& handle : handles)
 	{
@@ -892,7 +893,9 @@ void LumiDQM::beginRun(const art::Run& run)
 
 void LumiDQM::beginSubRun(const art::SubRun& subRun)
 {
-	dqm_.BeginSubRun(static_cast<int>(subRun.run()), static_cast<int>(subRun.subRun()));
+	const int run    = static_cast<int>(subRun.run());
+	const int subrun = static_cast<int>(subRun.subRun());
+	dqm_.BeginSubRun(run, subrun);
 }
 
 // Products are in the event only when the LumiStreamFilter sets eventFreq
