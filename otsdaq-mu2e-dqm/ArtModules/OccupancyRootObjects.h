@@ -15,9 +15,9 @@ namespace ots
 class OccupancyRootObjects
 {
   public:
-	OccupancyRootObjects(const std::string Title) : _title(Title){};
-	OccupancyRootObjects(){};
-	virtual ~OccupancyRootObjects(void){};
+	OccupancyRootObjects(const std::string Title) : _title(Title) {};
+	OccupancyRootObjects() {};
+	virtual ~OccupancyRootObjects(void) {};
 	enum
 	{
 		kNOcc    = 40,

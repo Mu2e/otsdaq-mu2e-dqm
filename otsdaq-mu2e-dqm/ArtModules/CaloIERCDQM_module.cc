@@ -166,9 +166,7 @@ ots::CaloIERCDQM::CaloIERCDQM(Parameters const& conf)
 }
 
 void ots::CaloIERCDQM::beginJob()
-{
-	__COUT__ << "[CaloIERCDQM::beginJob] Beginning job" << std::endl;
-}
+{ __COUT__ << "[CaloIERCDQM::beginJob] Beginning job" << std::endl; }
 
 void ots::CaloIERCDQM::analyze(art::Event const& event)
 {
@@ -498,9 +496,9 @@ void ots::CaloIERCDQM::summary_fill(CaloIERCDQMHistoContainer*      histos,
 						// map_h1_dt_diffboard[idpair] =
 						// tfs->make<TH1F>(hname,htitle,20000,-200,200);
 						TString gname  = Form("map_g_dtevt_diffboard_chan%d_%d_%d",
-                                             thisChan,
-                                             thisID,
-                                             refID);
+						                      thisChan,
+						                      thisID,
+						                      refID);
 						TString gtitle = Form(
 						    "[DIFFERENT BOARD] dt between (DTC: %d, Board: %d) and "
 						    "(DTC: %d, Board: %d) [chan %d, hit 0]",

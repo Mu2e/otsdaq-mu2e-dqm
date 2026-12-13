@@ -16,8 +16,8 @@ namespace ots
 class TrackerDQMHistoContainer
 {
   public:
-	TrackerDQMHistoContainer(){};
-	virtual ~TrackerDQMHistoContainer(void){};
+	TrackerDQMHistoContainer() {};
+	virtual ~TrackerDQMHistoContainer(void) {};
 	struct summaryInfoHist_
 	{
 		TH1F* _Hist;

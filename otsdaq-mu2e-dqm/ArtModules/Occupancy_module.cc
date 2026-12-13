@@ -217,9 +217,7 @@ void ots::Occupancy::analyze(art::Event const& event)
 }
 
 void ots::Occupancy::endJob()
-{
-	TLOG_INFO("Occupancy - EndingJob") << "Completed" << TLOG_ENDL;
-}
+{ TLOG_INFO("Occupancy - EndingJob") << "Completed" << TLOG_ENDL; }
 
 void ots::Occupancy::beginRun(const art::Run& run) {}
 

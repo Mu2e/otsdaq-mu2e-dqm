@@ -773,8 +773,8 @@ std::vector<mu2e::CRVDataDecoder::CRVGlobalRunInfo> ots::IntegrationDQM::decode_
 				// mu2e::CRVDataDecoder::CRVGlobalRunPayload globalRunPayload;
 				// CRVDataDecoder.GetCRVGlobalRunPayload(iDataBlock, globalRunPayload);
 			}  // end parsing CRV DataBlocks
-		}      // loop over DataBlocks within CRVDataDecoders
-	}          // Close loop over fragments
+		}  // loop over DataBlocks within CRVDataDecoders
+	}  // Close loop over fragments
 	return globalRunInfos;
 }
 

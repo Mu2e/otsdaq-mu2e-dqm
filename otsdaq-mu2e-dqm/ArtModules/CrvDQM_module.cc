@@ -414,11 +414,11 @@ void CrvDQM::beginJob()
 		}
 		const mu2e::DQMAxis link = statusDqm_.linkAxis();
 		h_invalidLatencyRate_    = std::make_unique<TH1F>(
-            "linkLatencyInvalidRate",
-            "Invalid link-latency words / status blocks;DTC#times6 + link ID;Fraction",
-            link.n,
-            link.lo,
-            link.hi);
+		    "linkLatencyInvalidRate",
+		    "Invalid link-latency words / status blocks;DTC#times6 + link ID;Fraction",
+		    link.n,
+		    link.lo,
+		    link.hi);
 		h_invalidLatencyRate_->SetDirectory(nullptr);
 	}
 

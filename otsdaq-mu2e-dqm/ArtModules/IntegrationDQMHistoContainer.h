@@ -16,8 +16,8 @@ namespace ots
 class IntegrationDQMHistoContainer
 {
   public:
-	IntegrationDQMHistoContainer(){};
-	virtual ~IntegrationDQMHistoContainer(void){};
+	IntegrationDQMHistoContainer() {};
+	virtual ~IntegrationDQMHistoContainer(void) {};
 	struct summaryInfoHist_t
 	{
 		TH1F*       _Hist;

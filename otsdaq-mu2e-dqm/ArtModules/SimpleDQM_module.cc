@@ -18,7 +18,7 @@
 #include "otsdaq/MessageFacility/MessageFacility.h"
 #include "otsdaq/NetworkUtilities/TCPSendClient.h"
 
-#include "trace.h"
+#include "TRACE/trace.h"
 #define TRACE_NAME "SimpleDQM"
 
 namespace ots
@@ -40,8 +40,8 @@ class SimpleDQM : public art::EDAnalyzer
 		fhicl::Atom<std::string> outputTag{Name("outputTag"),
 		                                   Comment("Tag to use in output name")};
 		fhicl::Atom<int>         freqDQM{
-            Name("freqDQM"),
-            Comment("Frequency for sending histograms to the data-receiver")};
+		    Name("freqDQM"),
+		    Comment("Frequency for sending histograms to the data-receiver")};
 		fhicl::Atom<int>  diag{Name("diagLevel"), Comment("Diagnostic level"), 0};
 		fhicl::Atom<bool> sendHists{
 		    Name("sendHists"),
