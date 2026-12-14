@@ -1,905 +1,990 @@
 //
-// Analyze and Plot LumiStream Information for Data Quality Monitoring
+// Online DQM of the luminosity (intensity) stream
 // Original author: Hope Applegate, 2026
 //
-
-// ROOT includes
-#include "TGraph.h"
-#include "TH1.h"
-#include "TH2.h"
+// The LumiStreamFilter (Offline/DAQ) records a few observables of every event --
+// calorimeter hits per disk, calorimeter energy, CAPHRI hits, tracker hits,
+// proton and electron time clusters (TZClusterFinder) -- and the event header, as
+// index-aligned vectors written into the sub-run (or into every `eventFreq`-th event).
+// The two time-cluster products share a type and are told apart by their instance
+// name: "<app>Proton" / "<app>Electron" in the sub-run, "proton" / "electron" in the
+// event (mu2e-trig-config core/filters/trigDAQFilters.fcl). From each event this
+// module reconstructs N(POT) with every estimator in RecoNPOT.hh and monitors:
+//
+//   input/          which products each event carried
+//   observables/    per-event distributions of the observables
+//   recoNPOT/       per-event N(POT) from each estimator; primary = mean of tracker
+//                   hits and calorimeter disk 1
+//   consistency/    agreement of the two primary estimators
+//   spill/          event-header spill flag, primary N(POT) on / off spill
+//   subrun_summary/ count of OK / WARN / FLAG sub-runs
+//
+// and, as live graphs capped at maxGraphPoints points each:
+//
+//   trend/          means over blocks of nEventsPerBin events
+//   subrun_trend/   per-sub-run means, status, event count, on-spill fraction,
+//                   integrated N(POT) and muon stops over the run
+//
+// Booking and filling live in LumiDQMClient (an Offline/DQMHelpers DQMClient); the
+// module collects the input and publishes through detail/DQMPublisher.hh as
+// lumi/<group> and lumi/graphs. The `hists` table chooses what is published; without
+// one, every histogram is, grouped by its directory, and the graphs are booked.
 
 // art includes
 #include "art/Framework/Core/EDAnalyzer.h"
+#include "art/Framework/Core/ModuleMacros.h"
 #include "art/Framework/Principal/Event.h"
 #include "art/Framework/Principal/Handle.h"
+#include "art/Framework/Principal/Provenance.h"
+#include "art/Framework/Principal/Run.h"
 #include "art/Framework/Principal/SubRun.h"
 #include "art/Framework/Services/Registry/ServiceHandle.h"
-#include "art_root_io/TFileDirectory.h"
 #include "art_root_io/TFileService.h"
-#include "artdaq-core-mu2e/Data/EventHeader.hh"
-#include "fhiclcpp/ParameterSet.h"
+#include "fhiclcpp/types/Atom.h"
+#include "fhiclcpp/types/OptionalTable.h"
+
+// ROOT includes
+#include <TGraph.h>
+#include <TH1F.h>
+#include <TH2F.h>
 
 // Mu2e includes
+#include "Offline/DQMHelpers/inc/DQMClient.hh"
+#include "Offline/DQMHelpers/inc/DQMHistSetConfig.hh"
 #include "Offline/RecoDataProducts/inc/IntensityInfoCalo.hh"
 #include "Offline/RecoDataProducts/inc/IntensityInfoTimeCluster.hh"
 #include "Offline/RecoDataProducts/inc/IntensityInfoTrackerHits.hh"
+#include "artdaq-core-mu2e/Data/EventHeader.hh"
+
+// OTS includes
+#include "otsdaq-mu2e-dqm/ArtModules/RecoNPOT.hh"
+#include "otsdaq-mu2e-dqm/ArtModules/detail/DQMPublisher.hh"
 
 // std includes
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
+#include <initializer_list>
+#include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <map>
-#include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <vector>
 
-// LumiAna includes
-#include "otsdaq-mu2e-dqm/ArtModules/RecoNPOT.hh"
-
-// ======================================================================
 namespace mu2e
 {
 
-class LumiDQM : public art::EDAnalyzer
+// One lumi-stream event. The LumiStreamFilter keeps its vectors index-aligned, so
+// element i of each product describes the same event; a product the filter was not
+// configured to write leaves its pointer null.
+struct LumiEntry
+{
+	const IntensityInfoCalo*        calo{nullptr};
+	const IntensityInfoTrackerHits* tracker{nullptr};
+	const IntensityInfoTimeCluster* protonClusters{nullptr};
+	const IntensityInfoTimeCluster* electronClusters{nullptr};
+	const EventHeader*              header{nullptr};
+};
+
+// ======================================================================
+// LumiDQMClient: books and fills everything; knows nothing about art input or sending
+// ======================================================================
+class LumiDQMClient : public DQMClient
 {
   public:
-	enum class SubRunStatus
+	static constexpr int kBinningVersion = 1;
+
+	enum class Status
 	{
 		OK   = 0,
 		WARN = 1,
 		FLAG = 2
 	};
 
-	// ------------------------------------------------------------------
-	// fhicl config
-	// ------------------------------------------------------------------
-	struct Config
+	struct Settings
 	{
-		fhicl::Atom<int> diagLevel{
-		    fhicl::Name("diagLevel"),
-		    fhicl::Comment("diagnostic level: 0=quiet, 1=subrun summary, 2=verbose"),
-		    0};
-		fhicl::Atom<double> minPOTthreshold{
-		    fhicl::Name("minPOTthreshold"),
-		    fhicl::Comment(
-		        "FLAG if avg recoNPOT per spill falls below this -- beam dropout"),
-		    1.e6};
-		fhicl::Atom<double> maxPOTthreshold{
-		    fhicl::Name("maxPOTthreshold"),
-		    fhicl::Comment(
-		        "WARN if avg recoNPOT per spill exceeds this -- unusually high"),
-		    2.e8};
-		fhicl::Atom<double> maxEstimatorDiff{
-		    fhicl::Name("maxEstimatorDiff"),
-		    fhicl::Comment("WARN if |trackerEstimator - caloD1Estimator| exceeds this"),
-		    5.e6};
-		fhicl::Atom<int> minCaloHits{
-		    fhicl::Name("minCaloHits"),
-		    fhicl::Comment(
-		        "FLAG if avg nCaloHits per spill falls below this -- dead calorimeter"),
-		    10};
-		fhicl::Atom<int> maxCaloHits{
-		    fhicl::Name("maxCaloHits"),
-		    fhicl::Comment(
-		        "WARN if avg nCaloHits per spill exceeds this -- noisy calorimeter"),
-		    8000};
-		fhicl::Atom<int> minTrackerHits{
-		    fhicl::Name("minTrackerHits"),
-		    fhicl::Comment(
-		        "FLAG if avg nTrackerHits per spill falls below this -- dead tracker"),
-		    10};
-		fhicl::Atom<int> maxTrackerHits{
-		    fhicl::Name("maxTrackerHits"),
-		    fhicl::Comment(
-		        "WARN if avg nTrackerHits per spill exceeds this -- noisy tracker"),
-		    12000};
-		fhicl::Atom<int> nEventsPerBin{
-		    fhicl::Name("nEventsPerBin"),
-		    fhicl::Comment(
-		        "number of events to average over in time-ordered trending histograms"),
-		    500};
+		double      minPOT;
+		double      maxPOT;
+		double      maxEstimatorDiff;
+		double      minCaloHits;
+		double      maxCaloHits;
+		double      minTrackerHits;
+		double      maxTrackerHits;
+		std::size_t eventsPerTrendPoint;
+		std::size_t maxGraphPoints;
+		bool        onSpillOnly;
+		double      muonStopsPerPOT;
 	};
 
-	explicit LumiDQM(const art::EDAnalyzer::Table<Config>& config);
-	virtual ~LumiDQM() {}
-
-	virtual void beginJob() override;
-	virtual void endJob() override;
-	virtual void analyze(const art::Event& e) override;
-	virtual void endSubRun(const art::SubRun& sr) override;
-
-	void accumulateCalo(const mu2e::IntensityInfoCalo& info);
-	void accumulateTrackerHits(const mu2e::IntensityInfoTrackerHits& info);
-	void accumulateTimeClusters(const mu2e::IntensityInfoTimeCluster& info);
-	void fillEventHeaders(std::vector<art::Handle<mu2e::EventHeaders>>& handles);
-	void analyze_data(
-	    std::vector<art::Handle<mu2e::IntensityInfosCalo>>        caloHandles,
-	    std::vector<art::Handle<mu2e::IntensityInfosTrackerHits>> trkHandles,
-	    std::vector<art::Handle<mu2e::IntensityInfosTimeCluster>> tcHandles,
-	    std::vector<art::Handle<mu2e::EventHeaders>>              headerHandles);
-
-	SubRunStatus evaluateSubRunStatus(double avgPOT,
-	                                  double avgNCaloHits,
-	                                  double avgNTrackerHits,
-	                                  double estimatorDiff) const;
-
-	static const char* statusString(SubRunStatus s)
+	// Every per-event quantity. Its entry in kQuantities books the histogram and, when
+	// marked for trending, the two trend graphs, so adding one is a line in each list.
+	enum Quantity : std::size_t
 	{
-		switch(s)
-		{
-		case SubRunStatus::OK:
-			return "OK";
-		case SubRunStatus::WARN:
-			return "WARN";
-		case SubRunStatus::FLAG:
-			return "FLAG <<<";
-		}
-		return "UNKNOWN";
+		kNCaloHits,
+		kNCaloHitsD0,
+		kNCaloHitsD1,
+		kCaloEnergy,
+		kNCaphriHits,
+		kNTrackerHits,
+		kNProtonTCs,
+		kNElectronTCs,
+		kRecoPrimary,
+		kRecoTrackerHits,
+		kRecoCaloEnergy,
+		kRecoCaloHits,
+		kRecoCaloHitsD0,
+		kRecoCaloHitsD1,
+		kRecoCaphriHits,
+		kRecoProtonTCs,
+		kEstimatorDiff,
+		kNQuantities
+	};
+
+	LumiDQMClient(const DQMHistSet::Config& hists, const Settings& settings)
+	    : DQMClient("LumiDQM", kBinningVersion, hists), settings_(settings)
+	{
 	}
 
-	struct EventAverage
-	{
-		//------observables------
-		double AsumNCaloHits    = 0;
-		double AsumNCaloHitsD0  = 0;
-		double AsumNCaloHitsD1  = 0;
-		double AsumCaloEnergy   = 0;
-		double AsumNCaphriHits  = 0;
-		double AsumNTrackerHits = 0;
-		double AsumNProtonsDF   = 0;
-		//------reconstucted NPOT------
-		double            AsumRecoNPOT_primary     = 0;
-		double            AsumRecoNPOT_trackerHits = 0;
-		double            AsumRecoNPOT_caloHitsD1  = 0;
-		long unsigned int AnEventsPerBin = 0;  //to increment (until _nEventsPerBin)
-	};
+	void Fill(const LumiEntry& entry);
 
-	EventAverage _avg;
+	static const char* statusString(Status status);
 
   private:
-	// ------------------------------------------------------------------
-	// Configuration members initialized in constructor
-	// ------------------------------------------------------------------
-	int               _diagLevel;
-	double            _minPOTthreshold;
-	double            _maxPOTthreshold;
-	double            _maxEstimatorDiff;
-	int               _minCaloHits;
-	int               _maxCaloHits;
-	int               _minTrackerHits;
-	int               _maxTrackerHits;
-	long unsigned int _nEventsPerBin;
+	using Values = std::array<std::optional<double>, kNQuantities>;
 
-	// ------------------------------------------------------------------
-	// Event / subrun counters
-	// ------------------------------------------------------------------
-	std::map<std::string, size_t> _counter_by_object;
-
-	// ------------------------------------------------------------------
-	// Per-subrun accumulator
-	// ------------------------------------------------------------------
-	struct SubRunAccumulator
+	// Sum and count per quantity; a quantity missing from an event is not counted.
+	struct Sums
 	{
-		//------observables------
-		double sumNCaloHits;
-		double sumNCaloHitsD0;
-		double sumNCaloHitsD1;
-		double sumCaloEnergy;
-		double sumNCaphriHits;
-		double sumNTrackerHits;
-		double sumNProtonsDF;
-		//------reconstucted NPOT------
-		double sumRecoNPOT_primary;
-		double sumRecoNPOT_trackerHits;
-		double sumRecoNPOT_caloEnergy;
-		double sumRecoNPOT_caloHits;
-		double sumRecoNPOT_caloHitsD0;
-		double sumRecoNPOT_caloHitsD1;
-		double sumRecoNPOT_caphriHits;
-		double sumRecoNPOT_nProtonsDF;
-		//------number of events-----
-		size_t nEvents;
-		//------Reset at end of each subrun after averages computed-----
-		void reset()
+		std::array<double, kNQuantities>      sum{};
+		std::array<std::size_t, kNQuantities> count{};
+
+		void add(const Values& values)
 		{
-			sumNCaloHits            = 0.;
-			sumNCaloHitsD0          = 0.;
-			sumNCaloHitsD1          = 0.;
-			sumCaloEnergy           = 0.;
-			sumNCaphriHits          = 0.;
-			sumNTrackerHits         = 0.;
-			sumNProtonsDF           = 0.;
-			sumRecoNPOT_primary     = 0.;
-			sumRecoNPOT_trackerHits = 0.;
-			sumRecoNPOT_caloEnergy  = 0.;
-			sumRecoNPOT_caloHits    = 0.;
-			sumRecoNPOT_caloHitsD0  = 0.;
-			sumRecoNPOT_caloHitsD1  = 0.;
-			sumRecoNPOT_caphriHits  = 0.;
-			sumRecoNPOT_nProtonsDF  = 0.;
-			nEvents                 = 0;
+			for(std::size_t quantity = 0; quantity < kNQuantities; ++quantity)
+				if(values[quantity])
+				{
+					sum[quantity] += *values[quantity];
+					++count[quantity];
+				}
+		}
+		std::optional<double> mean(std::size_t quantity) const
+		{
+			if(count[quantity] == 0)
+				return std::nullopt;
+			return sum[quantity] / count[quantity];
+		}
+		void clear()
+		{
+			sum.fill(0.);
+			count.fill(0);
 		}
 	};
 
-	SubRunAccumulator _acc;
+	void book() override;
+	void endSubRun() override;
+	void resetForNewRun() override;
 
-	// ------------------------------------------------------------------
+	static Values compute(const LumiEntry& entry);
+	Status        evaluateSubRun(std::vector<std::string>& reasons) const;
+	void printSubRunSummary(Status status, const std::vector<std::string>& reasons) const;
+	void clearSubRun();
+
+	Settings settings_;
+
 	// Histograms
-	// ------------------------------------------------------------------
+	std::array<DQMH1<TH1F>, kNQuantities> quantityHists_;
+	DQMH2<TH2F>                           estimatorDiffVsPOT_;
+	DQMH2<TH2F>                           trackerVsCaloD1_;
+	DQMH1<TH1F>                           entryContent_;
+	DQMH1<TH1F>                           spillFlag_;
+	DQMH1<TH1F>                           recoPrimaryOnSpill_;
+	DQMH1<TH1F>                           recoPrimaryOffSpill_;
+	DQMH1<TH1F>                           subRunStatus_;
 
-	//------Observables per event-------
-	TH1* _NCaloHits;
-	TH1* _NCaloHitsD0;
-	TH1* _NCaloHitsD1;
-	TH1* _CaloEnergy;
-	TH1* _NCaphriHits;
-	TH1* _NTrackerHits;
-	TH1* _NProtonsDF;
+	// Live graphs (inert unless the hists table sets liveSeries)
+	std::array<DQMSeries*, kNQuantities> blockTrend_{};
+	std::array<DQMSeries*, kNQuantities> subRunTrend_{};
+	DQMSeries*                           statusVsSubRun_{nullptr};
+	DQMSeries*                           nEventsVsSubRun_{nullptr};
+	DQMSeries*                           onSpillFractionVsSubRun_{nullptr};
+	DQMSeries*                           integratedPOTVsSubRun_{nullptr};
+	DQMSeries* muonStopsVsSubRun_{nullptr};  // null when muonStopsPerPOT is 0
 
-	//-------RecoNPOT per event-------
-	TH1* _RecoNPOT_primary;
-	TH1* _RecoNPOT_trackerHits;
-	TH1* _RecoNPOT_caloEnergy;
-	TH1* _RecoNPOT_caloHits;
-	TH1* _RecoNPOT_caloHitsD0;
-	TH1* _RecoNPOT_caloHitsD1;
-	TH1* _RecoNPOT_caphriHits;
-	TH1* _RecoNPOT_nProtonsDF;
-
-	//-------Cross-estimator consistency------
-	TH1* _EstimatorDiff;
-	TH2* _EstimatorDiff_vs_POT;
-
-	//------Per-subrun summary------
-	TH1* _SubRunStatus;
-	TH1* _AvgRecoNPOT_perSubRun;  //using primary Reco
-	TH1* _NEvents_perSubRun;
-
-	//------Average value over Nevents TGraphs-------
-	TGraph* _RecoNPOT_primary_vs_Nevents;
-	TGraph* _RecoNPOT_trackerHits_vs_Nevents;
-	TGraph* _RecoNPOT_caloD1_vs_Nevents;
-	TGraph* _EstimatorDiff_vs_Nevents;
-	TGraph* _NCaloHits_vs_Nevents;
-	TGraph* _NTrackerHits_vs_Nevents;
-	TGraph* _NCaloHitsD0_vs_Nevents;
-	TGraph* _NCaloHitsD1_vs_Nevents;
-	TGraph* _NCaphriHits_vs_Nevents;
-	TGraph* _NProtonsDF_vs_Nevents;
-	TGraph* _CaloEnergy_vs_Nevents;
-
-	//-------Per-subrun TGraphs-----
-	TGraph* _AvgNTrackerHits_vs_subrun;
-	TGraph* _AvgNCaloHitsD1_vs_subrun;
-	TGraph* _AvgRecoNPOT_vs_subrun;
-	TGraph* _AvgReco_NTrackerHits_vs_subrun;
-	TGraph* _AvgReco_NCaloHitsD1_vs_subrun;
-	TGraph* _EstimatorDiff_vs_subrun;
-	TGraph* _SubRunStatus_vs_subrun;
-
-	//-------Keep track of index for subrun plots------
-	int _subrunGraphIndex = 1;
-	//-------Keep track of index for per event plots------
-	int _globalEventIndex  = 0;
-	int _averageEventIndex = 1;
+	// Accumulators. "Averaged" events are those not excluded by onSpillOnly.
+	Sums        blockSums_;
+	Sums        subRunSums_;
+	std::size_t blockEvents_{0};
+	std::size_t runEvents_{0};  // x axis of the block trend graphs
+	std::size_t subRunEvents_{0};
+	std::size_t subRunAveragedEvents_{0};
+	std::size_t subRunEventsWithHeader_{0};
+	std::size_t subRunOnSpillEvents_{0};
+	double      runIntegratedPOT_{0.};
 };
 
-// ======================================================================
-// Constructor
-// ======================================================================
-LumiDQM::LumiDQM(const art::EDAnalyzer::Table<Config>& config)
-    : art::EDAnalyzer{config}
-    , _diagLevel(config().diagLevel())
-    , _minPOTthreshold(config().minPOTthreshold())
-    , _maxPOTthreshold(config().maxPOTthreshold())
-    , _maxEstimatorDiff(config().maxEstimatorDiff())
-    , _minCaloHits(config().minCaloHits())
-    , _maxCaloHits(config().maxCaloHits())
-    , _minTrackerHits(config().minTrackerHits())
-    , _maxTrackerHits(config().maxTrackerHits())
-    , _nEventsPerBin(config().nEventsPerBin())
-// , _subrunGraphIndex          (1)
-// , _globalEventIndex          (0)
-// , _averageEventIndex         (1)
+namespace
 {
-	_acc.reset();  // zero-initialize the accumulator
+struct QuantitySpec
+{
+	const char* path;    // directory/name of the histogram
+	const char* label;   // histogram and graph title
+	const char* xTitle;  // the quantity's axis title
+	DQMAxis     axis;
+	bool        trend;  // also book block and per-sub-run trend graphs
+};
+
+constexpr DQMAxis kPOTAxis{200, 0., 2.e8};
+constexpr DQMAxis kPOTAxis2D{100, 0., 2.e8};
+constexpr DQMAxis kEstimatorDiffAxis{100, -5.e7, 5.e7};
+
+// In LumiDQMClient::Quantity order
+constexpr QuantitySpec kQuantities[] = {
+    {"observables/NCaloHits",
+     "N(calorimeter hits)",
+     "N(hits)",
+     DQMAxis(100, 0., 5000.),
+     true},
+    {"observables/NCaloHitsD0",
+     "N(calorimeter hits, disk 0)",
+     "N(hits)",
+     DQMAxis(100, 0., 3000.),
+     true},
+    {"observables/NCaloHitsD1",
+     "N(calorimeter hits, disk 1)",
+     "N(hits)",
+     DQMAxis(100, 0., 2000.),
+     true},
+    {"observables/CaloEnergy",
+     "Calorimeter energy",
+     "E (MeV)",
+     DQMAxis(100, 0., 12000.),
+     true},
+    {"observables/NCaphriHits",
+     "N(CAPHRI hits)",
+     "N(hits)",
+     DQMAxis::Counts(0, 29),
+     true},
+    {"observables/NTrackerHits",
+     "N(tracker hits)",
+     "N(hits)",
+     DQMAxis(100, 0., 10000.),
+     true},
+    {"observables/NProtonTCs",
+     "N(proton time clusters)",
+     "N(time clusters)",
+     DQMAxis::Counts(0, 39),
+     true},
+    {"observables/NElectronTCs",
+     "N(electron time clusters)",
+     "N(time clusters)",
+     DQMAxis::Counts(0, 99),
+     true},
+    {"recoNPOT/RecoNPOT_primary",
+     "Reco N(POT), primary = mean(tracker hits, calo disk 1)",
+     "N(POT)",
+     kPOTAxis,
+     true},
+    {"recoNPOT/RecoNPOT_trackerHits",
+     "Reco N(POT) from tracker hits",
+     "N(POT)",
+     kPOTAxis,
+     true},
+    {"recoNPOT/RecoNPOT_caloEnergy",
+     "Reco N(POT) from calorimeter energy",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_caloHits",
+     "Reco N(POT) from calorimeter hits",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_caloHitsD0",
+     "Reco N(POT) from calorimeter disk 0 hits",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_caloHitsD1",
+     "Reco N(POT) from calorimeter disk 1 hits",
+     "N(POT)",
+     kPOTAxis,
+     true},
+    {"recoNPOT/RecoNPOT_caphriHits",
+     "Reco N(POT) from CAPHRI hits",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"recoNPOT/RecoNPOT_protonTCs",
+     "Reco N(POT) from proton time clusters",
+     "N(POT)",
+     kPOTAxis,
+     false},
+    {"consistency/EstimatorDiff",
+     "Reco N(POT), tracker hits - calo disk 1",
+     "#DeltaN(POT)",
+     kEstimatorDiffAxis,
+     true},
+};
+static_assert(std::size(kQuantities) == LumiDQMClient::kNQuantities,
+              "kQuantities must list every LumiDQMClient::Quantity, in order");
+
+std::string leafName(const std::string& path) { return path.substr(path.rfind('/') + 1); }
+
+std::string formatNumber(double value)
+{
+	std::ostringstream out;
+	out << std::setprecision(4) << value;
+	return out.str();
+}
+
+void labelBins(const DQMH1<TH1F>& hist, std::initializer_list<const char*> labels)
+{
+	hist.ForEach([&labels](TH1F* h) {
+		int bin = 1;
+		for(const char* label : labels)
+			h->GetXaxis()->SetBinLabel(bin++, label);
+	});
+}
+}  // namespace
+
+const char* LumiDQMClient::statusString(Status status)
+{
+	switch(status)
+	{
+	case Status::OK:
+		return "OK";
+	case Status::WARN:
+		return "WARN";
+	case Status::FLAG:
+		return "FLAG <<<";
+	}
+	return "UNKNOWN";
+}
+
+void LumiDQMClient::book()
+{
+	const std::string blockSize = std::to_string(settings_.eventsPerTrendPoint);
+	for(std::size_t quantity = 0; quantity < kNQuantities; ++quantity)
+	{
+		const QuantitySpec& spec  = kQuantities[quantity];
+		const std::string   name  = leafName(spec.path);
+		const std::string   label = spec.label;
+		const std::string   mean  = std::string("#LT") + spec.xTitle + "#GT";
+
+		quantityHists_[quantity] = hists().book1<TH1F>(
+		    spec.path, label + ";" + spec.xTitle + ";Events", spec.axis);
+		if(!spec.trend)
+			continue;
+		blockTrend_[quantity] = &series().book(
+		    "trend/" + name + "_vs_Nevents",
+		    label + ", mean of " + blockSize + " events;Lumi-stream event in run;" + mean,
+		    settings_.maxGraphPoints);
+		subRunTrend_[quantity] =
+		    &series().book("subrun_trend/" + name + "_vs_subrun",
+		                   label + ", mean per sub-run;Sub-run;" + mean,
+		                   settings_.maxGraphPoints);
+	}
+
+	estimatorDiffVsPOT_ =
+	    hists().book2<TH2F>("consistency/EstimatorDiff_vs_POT",
+	                        "Estimator difference vs primary reco N(POT);Primary reco "
+	                        "N(POT);Tracker hits - calo disk 1 #DeltaN(POT)",
+	                        kPOTAxis2D,
+	                        kEstimatorDiffAxis);
+	trackerVsCaloD1_ =
+	    hists().book2<TH2F>("consistency/RecoNPOT_trackerHits_vs_caloHitsD1",
+	                        "Reco N(POT), tracker hits vs calo disk 1;N(POT) from calo "
+	                        "disk 1;N(POT) from tracker hits",
+	                        kPOTAxis2D,
+	                        kPOTAxis2D);
+
+	entryContent_ =
+	    hists().book1<TH1F>("input/EntryContent",
+	                        "Lumi-stream events carrying each product;;Events",
+	                        DQMAxis::Counts(0, 4));
+	labelBins(entryContent_,
+	          {"calo", "tracker", "proton TCs", "electron TCs", "event header"});
+
+	spillFlag_ = hists().book1<TH1F>(
+	    "spill/SpillFlag", "Event-header spill flag;;Events", DQMAxis::Counts(0, 1));
+	labelBins(spillFlag_, {"off spill", "on spill"});
+	recoPrimaryOnSpill_ =
+	    hists().book1<TH1F>("spill/RecoNPOT_primary_onSpill",
+	                        "Primary reco N(POT), on spill;N(POT);Events",
+	                        kPOTAxis);
+	recoPrimaryOffSpill_ =
+	    hists().book1<TH1F>("spill/RecoNPOT_primary_offSpill",
+	                        "Primary reco N(POT), off spill;N(POT);Events",
+	                        kPOTAxis);
+
+	subRunStatus_ = hists().book1<TH1F>("subrun_summary/SubRunStatus",
+	                                    "Sub-run DQM status;;Sub-runs",
+	                                    DQMAxis::Counts(0, 2));
+	labelBins(subRunStatus_, {"OK", "WARN", "FLAG"});
+
+	const std::size_t maxPoints = settings_.maxGraphPoints;
+	statusVsSubRun_ =
+	    &series().book("subrun_trend/SubRunStatus_vs_subrun",
+	                   "DQM status per sub-run;Sub-run;Status (0=OK 1=WARN 2=FLAG)",
+	                   maxPoints);
+	nEventsVsSubRun_ = &series().book("subrun_trend/NEvents_vs_subrun",
+	                                  "Lumi-stream events per sub-run;Sub-run;N(events)",
+	                                  maxPoints);
+	onSpillFractionVsSubRun_ =
+	    &series().book("subrun_trend/OnSpillFraction_vs_subrun",
+	                   "Fraction of events on spill (event header);Sub-run;Fraction",
+	                   maxPoints);
+	integratedPOTVsSubRun_ =
+	    &series().book("subrun_trend/IntegratedRecoNPOT_vs_subrun",
+	                   "Primary reco N(POT) summed over the run;Sub-run;#SigmaN(POT)",
+	                   maxPoints);
+	if(settings_.muonStopsPerPOT > 0.)
+		muonStopsVsSubRun_ = &series().book("subrun_trend/MuonStops_vs_subrun",
+		                                    "Stopped muons over the run (" +
+		                                        formatNumber(settings_.muonStopsPerPOT) +
+		                                        " per POT);Sub-run;N(stopped #mu)",
+		                                    maxPoints);
+}
+
+LumiDQMClient::Values LumiDQMClient::compute(const LumiEntry& entry)
+{
+	Values values;
+	if(const IntensityInfoCalo* calo = entry.calo)
+	{
+		const int nCaphri       = static_cast<int>(calo->nCaphriHits());
+		values[kNCaloHits]      = calo->nCaloHits();
+		values[kNCaloHitsD0]    = calo->nCaloHitsD0();
+		values[kNCaloHitsD1]    = calo->nCaloHitsD1();
+		values[kCaloEnergy]     = calo->caloEnergy();
+		values[kNCaphriHits]    = nCaphri;
+		values[kRecoCaloEnergy] = RecoNPOT::POTfromCaloEnergy(calo->caloEnergy());
+		values[kRecoCaloHits]   = RecoNPOT::POTfromCaloHits(calo->nCaloHits());
+		values[kRecoCaloHitsD0] = RecoNPOT::POTfromnHitsD0(calo->nCaloHitsD0());
+		values[kRecoCaloHitsD1] = RecoNPOT::POTfromnHitsD1(calo->nCaloHitsD1());
+		values[kRecoCaphriHits] = RecoNPOT::POTfromCAPHRI(nCaphri);
+	}
+	if(const IntensityInfoTrackerHits* tracker = entry.tracker)
+	{
+		values[kNTrackerHits]    = tracker->nTrackerHits();
+		values[kRecoTrackerHits] = RecoNPOT::POTfromTrackerHits(tracker->nTrackerHits());
+	}
+	// Both come from TZClusterFinder, so the TZ fit applies; electrons have no fit yet
+	if(const IntensityInfoTimeCluster* protonClusters = entry.protonClusters)
+	{
+		values[kNProtonTCs]    = protonClusters->nTCs();
+		values[kRecoProtonTCs] = RecoNPOT::POTfromTZTCs(protonClusters->nTCs());
+	}
+	if(const IntensityInfoTimeCluster* electronClusters = entry.electronClusters)
+		values[kNElectronTCs] = electronClusters->nTCs();
+	if(values[kRecoTrackerHits] && values[kRecoCaloHitsD1])
+	{
+		values[kRecoPrimary] =
+		    (*values[kRecoTrackerHits] + *values[kRecoCaloHitsD1]) / 2.;
+		values[kEstimatorDiff] = *values[kRecoTrackerHits] - *values[kRecoCaloHitsD1];
+	}
+	return values;
+}
+
+void LumiDQMClient::Fill(const LumiEntry& entry)
+{
+	const EventHeader* header = entry.header;
+	beginEvent(header ? std::optional<uint64_t>(header->ewt) : std::nullopt);
+	++runEvents_;
+	++subRunEvents_;
+
+	if(entry.calo)
+		entryContent_.Fill(0);
+	if(entry.tracker)
+		entryContent_.Fill(1);
+	if(entry.protonClusters)
+		entryContent_.Fill(2);
+	if(entry.electronClusters)
+		entryContent_.Fill(3);
+	if(header)
+		entryContent_.Fill(4);
+
+	const Values values = compute(entry);
+	for(std::size_t quantity = 0; quantity < kNQuantities; ++quantity)
+		if(values[quantity])
+			quantityHists_[quantity].Fill(*values[quantity]);
+	if(values[kRecoPrimary])
+	{
+		estimatorDiffVsPOT_.Fill(*values[kRecoPrimary], *values[kEstimatorDiff]);
+		trackerVsCaloD1_.Fill(*values[kRecoCaloHitsD1], *values[kRecoTrackerHits]);
+	}
+
+	if(header)
+	{
+		++subRunEventsWithHeader_;
+		const bool onSpill = header->isOnSpill();
+		spillFlag_.Fill(onSpill ? 1 : 0);
+		if(onSpill)
+			++subRunOnSpillEvents_;
+		if(values[kRecoPrimary])
+			(onSpill ? recoPrimaryOnSpill_ : recoPrimaryOffSpill_)
+			    .Fill(*values[kRecoPrimary]);
+		// No beam off spill: with onSpillOnly these events stay out of the means,
+		// the sub-run status and the integrated N(POT)
+		if(settings_.onSpillOnly && !onSpill)
+			return;
+	}
+
+	++subRunAveragedEvents_;
+	subRunSums_.add(values);
+	blockSums_.add(values);
+	if(++blockEvents_ < settings_.eventsPerTrendPoint)
+		return;
+	for(std::size_t quantity = 0; quantity < kNQuantities; ++quantity)
+		if(blockTrend_[quantity])
+			if(const auto mean = blockSums_.mean(quantity))
+				blockTrend_[quantity]->Add(runEvents_, *mean);
+	blockSums_.clear();
+	blockEvents_ = 0;
+}
+
+LumiDQMClient::Status LumiDQMClient::evaluateSubRun(
+    std::vector<std::string>& reasons) const
+{
+	Status status = Status::OK;
+
+	auto flag = [&](const std::string& why) {
+		status = Status::FLAG;
+		reasons.push_back("[FLAG] " + why);
+	};
+	auto warn = [&](const std::string& why) {
+		if(status == Status::OK)
+			status = Status::WARN;
+		reasons.push_back("[WARN] " + why);
+	};
+
+	if(subRunAveragedEvents_ == 0)
+	{
+		flag(settings_.onSpillOnly ? "no on-spill lumi-stream events"
+		                           : "no lumi-stream events");
+		return status;
+	}
+
+	// low = FLAG (dead detector or no beam), high = WARN (noisy or unusually intense)
+	auto checkRange = [&](std::size_t quantity,
+	                      double      low,
+	                      double      high,
+	                      const char* what,
+	                      const char* lowKey,
+	                      const char* highKey) {
+		const auto mean = subRunSums_.mean(quantity);
+		if(!mean)
+			flag(std::string("no ") + what + " information");
+		else if(*mean < low)
+			flag("mean " + std::string(what) + " " + formatNumber(*mean) + " below " +
+			     lowKey + " (" + formatNumber(low) + ")");
+		else if(*mean > high)
+			warn("mean " + std::string(what) + " " + formatNumber(*mean) + " above " +
+			     highKey + " (" + formatNumber(high) + ")");
+	};
+	checkRange(kRecoPrimary,
+	           settings_.minPOT,
+	           settings_.maxPOT,
+	           "primary reco N(POT)",
+	           "minPOTthreshold",
+	           "maxPOTthreshold");
+	checkRange(kNCaloHits,
+	           settings_.minCaloHits,
+	           settings_.maxCaloHits,
+	           "N(calo hits)",
+	           "minCaloHits",
+	           "maxCaloHits");
+	checkRange(kNTrackerHits,
+	           settings_.minTrackerHits,
+	           settings_.maxTrackerHits,
+	           "N(tracker hits)",
+	           "minTrackerHits",
+	           "maxTrackerHits");
+
+	const auto diff = subRunSums_.mean(kEstimatorDiff);
+	if(diff && std::abs(*diff) > settings_.maxEstimatorDiff)
+		warn("mean estimator difference " + formatNumber(*diff) +
+		     " beyond maxEstimatorDiff (" + formatNumber(settings_.maxEstimatorDiff) +
+		     ")");
+	return status;
+}
+
+void LumiDQMClient::endSubRun()
+{
+	const double             x = subrun();
+	std::vector<std::string> reasons;
+	const Status             status = evaluateSubRun(reasons);
+
+	subRunStatus_.Fill(static_cast<int>(status));
+	statusVsSubRun_->Add(x, static_cast<int>(status));
+	nEventsVsSubRun_->Add(x, subRunEvents_);
+	if(subRunEventsWithHeader_ > 0)
+		onSpillFractionVsSubRun_->Add(
+		    x, static_cast<double>(subRunOnSpillEvents_) / subRunEventsWithHeader_);
+	for(std::size_t quantity = 0; quantity < kNQuantities; ++quantity)
+		if(subRunTrend_[quantity])
+			if(const auto mean = subRunSums_.mean(quantity))
+				subRunTrend_[quantity]->Add(x, *mean);
+
+	runIntegratedPOT_ += subRunSums_.sum[kRecoPrimary];
+	integratedPOTVsSubRun_->Add(x, runIntegratedPOT_);
+	if(muonStopsVsSubRun_)
+		muonStopsVsSubRun_->Add(x, runIntegratedPOT_ * settings_.muonStopsPerPOT);
+
+	printSubRunSummary(status, reasons);
+	clearSubRun();
+}
+
+void LumiDQMClient::printSubRunSummary(Status                          status,
+                                       const std::vector<std::string>& reasons) const
+{
+	std::ostringstream out;
+	out << "\n===================================================\n"
+	    << "  LumiDQM sub-run summary: run " << run() << " sub-run " << subrun() << "\n"
+	    << "  Events                  : " << subRunEvents_ << " (with header "
+	    << subRunEventsWithHeader_ << ", on spill " << subRunOnSpillEvents_
+	    << ", averaged " << subRunAveragedEvents_ << ")\n";
+	for(std::size_t quantity = 0; quantity < kNQuantities; ++quantity)
+	{
+		const auto mean = subRunSums_.mean(quantity);
+		out << "  " << std::left << std::setw(32) << leafName(kQuantities[quantity].path)
+		    << ": " << (mean ? formatNumber(*mean) : "n/a") << "\n";
+	}
+	out << "  " << std::setw(32) << "Run integrated reco N(POT)"
+	    << ": " << formatNumber(runIntegratedPOT_) << "\n";
+	if(settings_.muonStopsPerPOT > 0.)
+		out << "  " << std::setw(32) << "Run stopped muons"
+		    << ": " << formatNumber(runIntegratedPOT_ * settings_.muonStopsPerPOT)
+		    << "\n";
+	out << "  STATUS                  : " << statusString(status) << "\n";
+	for(const std::string& reason : reasons)
+		out << "    " << reason << "\n";
+	out << "===================================================\n";
+	std::cout << out.str() << std::endl;
+}
+
+void LumiDQMClient::clearSubRun()
+{
+	subRunSums_.clear();
+	subRunEvents_           = 0;
+	subRunAveragedEvents_   = 0;
+	subRunEventsWithHeader_ = 0;
+	subRunOnSpillEvents_    = 0;
+}
+
+void LumiDQMClient::resetForNewRun()
+{
+	clearSubRun();
+	blockSums_.clear();
+	blockEvents_      = 0;
+	runEvents_        = 0;
+	runIntegratedPOT_ = 0.;
 }
 
 // ======================================================================
-// beginJob
+// LumiDQM: collects the lumi-stream products and publishes the client
 // ======================================================================
+class LumiDQM : public art::EDAnalyzer
+{
+  public:
+	struct Config
+	{
+		using Name    = fhicl::Name;
+		using Comment = fhicl::Comment;
+
+		fhicl::Atom<int> diagLevel{
+		    Name("diagLevel"),
+		    Comment("0 = sub-run summary only, 1 = input per fill, 2 = per source"),
+		    0};
+
+		// Sub-run status. Below a minimum is FLAG, above a maximum is WARN.
+		fhicl::Atom<double> minPOTthreshold{
+		    Name("minPOTthreshold"),
+		    Comment("FLAG if mean primary reco N(POT) is below this -- beam dropout"),
+		    1.e6};
+		fhicl::Atom<double> maxPOTthreshold{
+		    Name("maxPOTthreshold"),
+		    Comment("WARN if mean primary reco N(POT) is above this"),
+		    2.e8};
+		fhicl::Atom<double> maxEstimatorDiff{
+		    Name("maxEstimatorDiff"),
+		    Comment("WARN if |mean(tracker - calo disk 1 N(POT))| is above this"),
+		    5.e6};
+		fhicl::Atom<int> minCaloHits{
+		    Name("minCaloHits"),
+		    Comment("FLAG if mean N(calo hits) is below this -- dead calorimeter"),
+		    10};
+		fhicl::Atom<int> maxCaloHits{
+		    Name("maxCaloHits"),
+		    Comment("WARN if mean N(calo hits) is above this -- noisy calorimeter"),
+		    8000};
+		fhicl::Atom<int> minTrackerHits{
+		    Name("minTrackerHits"),
+		    Comment("FLAG if mean N(tracker hits) is below this -- dead tracker"),
+		    10};
+		fhicl::Atom<int> maxTrackerHits{
+		    Name("maxTrackerHits"),
+		    Comment("WARN if mean N(tracker hits) is above this -- noisy tracker"),
+		    12000};
+		fhicl::Atom<bool> onSpillOnly{
+		    Name("onSpillOnly"),
+		    Comment(
+		        "leave events whose header says off spill out of the means, status and "
+		        "integrated N(POT); events without a header always count"),
+		    false};
+
+		// Trend graphs
+		fhicl::Atom<int> nEventsPerBin{
+		    Name("nEventsPerBin"), Comment("events per point of the trend/ graphs"), 500};
+		fhicl::Atom<int> maxGraphPoints{
+		    Name("maxGraphPoints"),
+		    Comment("points kept per graph; the oldest is dropped beyond this"),
+		    2000};
+		fhicl::Atom<double> muonStopsPerPOT{
+		    Name("muonStopsPerPOT"),
+		    Comment("stopped muons per POT for the muon-stop graph (inconel production "
+		            "target); 0 = no graph"),
+		    7.e-4};
+
+		// Sending, read by DQMPublisher
+		fhicl::Atom<std::string> address{
+		    Name("address"), Comment("HistoSender address"), "localhost"};
+		fhicl::Atom<int>  port{Name("port"), Comment("HistoSender port"), 6000};
+		fhicl::Atom<bool> sendHists{
+		    Name("sendHists"), Comment("send to the visualizer"), true};
+		fhicl::Atom<double> sendIntervalSec{
+		    Name("sendIntervalSec"), Comment("minimum seconds between sends"), 0.5};
+		fhicl::OptionalTable<DQMHistSetFhicl> hists{
+		    Name("hists"),
+		    Comment(
+		        "copies and publishing (Offline/DQMHelpers/README.md); omit to publish "
+		        "every histogram grouped by directory, with live graphs")};
+	};
+	using Parameters = art::EDAnalyzer::Table<Config>;
+
+	explicit LumiDQM(const Parameters& config);
+
+  private:
+	void beginJob() override;
+	void beginRun(const art::Run& run) override;
+	void beginSubRun(const art::SubRun& subRun) override;
+	void analyze(const art::Event& event) override;
+	void endSubRun(const art::SubRun& subRun) override;
+	void endJob() override;
+
+	// Fill from the lumi-stream products of an event or a sub-run
+	template<class Principal>
+	void fillFrom(const Principal& principal, const char* where);
+
+	int               diagLevel_;
+	bool              warnedUnknownClusters_{false};
+	ots::DQMPublisher publisher_;
+	LumiDQMClient     dqm_;
+};
+
+namespace
+{
+// Without a `hists` table: publish everything, one group per directory, with graphs.
+DQMHistSet::Config histsConfig(const std::optional<DQMHistSetFhicl>& hists)
+{
+	if(hists)
+		return toConfig(*hists);
+	DQMHistSet::Config config;
+	config.stampMetadata = false;
+	config.liveSeries    = true;
+	for(const char* group :
+	    {"input", "observables", "recoNPOT", "consistency", "spill", "subrun_summary"})
+	{
+		DQMHistSet::Rule rule;
+		rule.match   = std::string(group) + "/*";
+		rule.publish = true;
+		rule.group   = group;
+		config.rules.push_back(rule);
+	}
+	return config;
+}
+
+LumiDQMClient::Settings settingsFrom(const LumiDQM::Config& config)
+{
+	LumiDQMClient::Settings settings;
+	settings.minPOT              = config.minPOTthreshold();
+	settings.maxPOT              = config.maxPOTthreshold();
+	settings.maxEstimatorDiff    = config.maxEstimatorDiff();
+	settings.minCaloHits         = config.minCaloHits();
+	settings.maxCaloHits         = config.maxCaloHits();
+	settings.minTrackerHits      = config.minTrackerHits();
+	settings.maxTrackerHits      = config.maxTrackerHits();
+	settings.eventsPerTrendPoint = std::max(1, config.nEventsPerBin());
+	settings.maxGraphPoints      = std::max(1, config.maxGraphPoints());
+	settings.onSpillOnly         = config.onSpillOnly();
+	settings.muonStopsPerPOT     = config.muonStopsPerPOT();
+	return settings;
+}
+
+using Sources = std::map<std::string, std::vector<LumiEntry>>;
+
+// Case-insensitive: the sub-run instance is "<app>Proton", the event one "proton".
+bool endsWith(const std::string& text, const std::string& suffix)
+{
+	return text.size() >= suffix.size() &&
+	       std::equal(suffix.rbegin(), suffix.rend(), text.rbegin(), [](char a, char b) {
+		       return std::tolower(static_cast<unsigned char>(a)) ==
+		              std::tolower(static_cast<unsigned char>(b));
+	       });
+}
+
+// Spread one product over the events of each source. A source is one
+// LumiStreamFilter instance (module label, instance name = writing app, process); its
+// products are index-aligned, so element i of each lands in the same LumiEntry.
+// Products sharing a type are told apart by an instance-name suffix: only handles
+// ending in `suffix` are taken, and the suffix is dropped from the source key.
+template<class Collection>
+void collect(const std::vector<art::Handle<Collection>>& handles,
+             const typename Collection::value_type* LumiEntry::* member,
+             Sources&                                            sources,
+             const std::string&                                  suffix = "")
+{
+	for(const auto& handle : handles)
+	{
+		if(!handle.isValid())
+			continue;
+		const art::Provenance& provenance = *handle.provenance();
+		const std::string&     instance   = provenance.productInstanceName();
+		if(!endsWith(instance, suffix))
+			continue;
+		auto& entries = sources[provenance.moduleLabel() + ":" +
+		                        instance.substr(0, instance.size() - suffix.size()) +
+		                        ":" + provenance.processName()];
+		if(entries.size() < handle->size())
+			entries.resize(handle->size());
+		for(std::size_t i = 0; i < handle->size(); ++i)
+			entries[i].*member = &(*handle)[i];
+	}
+}
+}  // namespace
+
+LumiDQM::LumiDQM(const Parameters& config)
+    : art::EDAnalyzer{config}
+    , diagLevel_(config().diagLevel())
+    , publisher_(config.get_PSet(), "lumi")
+    , dqm_(histsConfig(config().hists()), settingsFrom(config()))
+{
+}
+
 void LumiDQM::beginJob()
 {
 	art::ServiceHandle<art::TFileService> tfs;
-	TH1::SetDefaultSumw2();
-
-	//set up folders
-	art::TFileDirectory dirObs     = tfs->mkdir("observables");
-	art::TFileDirectory dirReco    = tfs->mkdir("recoNPOT");
-	art::TFileDirectory dirConsist = tfs->mkdir("consistency");
-	art::TFileDirectory dirSubRun  = tfs->mkdir("subrun_summary");
-	art::TFileDirectory dirTrend   = tfs->mkdir("trending");
-
-	constexpr double maxPOT = 2.e8;
-	//----------------------------------
-	//      Make the Histograms!
-	//----------------------------------
-	//-------Observable distributions (filled per event)------
-	_NCaloHits = dirObs.make<TH1F>(
-	    "NCaloHits", "N(Calorimeter hits);N(hits);Events", 100, 0., 5000.);
-	_NCaloHitsD0 = dirObs.make<TH1F>(
-	    "NCaloHitsD0", "N(Calo hits disk 0);N(hits);Events", 100, 0., 3000.);
-	_NCaloHitsD1 = dirObs.make<TH1F>(
-	    "NCaloHitsD1", "N(Calo hits disk 1);N(hits);Events", 100, 0., 2000.);
-	_CaloEnergy = dirObs.make<TH1F>(
-	    "CaloEnergy", "Calorimeter energy;Energy (MeV);Events", 100, 0., 12000.);
-	_NCaphriHits =
-	    dirObs.make<TH1F>("NCaphriHits", "N(CAPHRI hits);N(hits);Events", 30, 0., 30.);
-	_NTrackerHits = dirObs.make<TH1F>(
-	    "NTrackerHits", "N(Tracker hits);N(hits);Events", 100, 0., 10000.);
-	_NProtonsDF =
-	    dirObs.make<TH1F>("NProtonsDF", "N(DF proton TCs);N(TCs);Events", 40, 0., 40.);
-
-	//------RecoNPOT distributions (filled per event)--------
-	_RecoNPOT_primary =
-	    dirReco.make<TH1F>("RecoNPOT_primary",
-	                       "Primary recoNPOT [avg(trkHits,caloD1)];N(POT);Events",
-	                       100,
-	                       0.,
-	                       80e6);  // maxPOT);
-	_RecoNPOT_trackerHits = dirReco.make<TH1F>("RecoNPOT_trackerHits",
-	                                           "RecoNPOT from tracker hits;N(POT);Events",
-	                                           100,
-	                                           0.,
-	                                           maxPOT);
-	_RecoNPOT_caloEnergy  = dirReco.make<TH1F>("RecoNPOT_caloEnergy",
-	                                           "RecoNPOT from calo energy;N(POT);Events",
-	                                           100,
-	                                           0.,
-	                                           maxPOT);
-	_RecoNPOT_caloHits = dirReco.make<TH1F>("RecoNPOT_caloHits",
-	                                        "RecoNPOT from total calo hits;N(POT);Events",
-	                                        100,
-	                                        0.,
-	                                        maxPOT);
-	_RecoNPOT_caloHitsD0 =
-	    dirReco.make<TH1F>("RecoNPOT_caloHitsD0",
-	                       "RecoNPOT from calo hits disk 0;N(POT);Events",
-	                       100,
-	                       0.,
-	                       maxPOT);
-	_RecoNPOT_caloHitsD1 =
-	    dirReco.make<TH1F>("RecoNPOT_caloHitsD1",
-	                       "RecoNPOT from calo hits disk 1;N(POT);Events",
-	                       100,
-	                       0.,
-	                       maxPOT);
-	_RecoNPOT_caphriHits = dirReco.make<TH1F>("RecoNPOT_caphriHits",
-	                                          "RecoNPOT from CAPHRI hits;N(POT);Events",
-	                                          100,
-	                                          0.,
-	                                          maxPOT);
-	_RecoNPOT_nProtonsDF =
-	    dirReco.make<TH1F>("RecoNPOT_nProtonsDF",
-	                       "RecoNPOT from DF time clusters;N(POT);Events",
-	                       100,
-	                       0.,
-	                       maxPOT);
-
-	//------Cross-estimator consistency (filled per event)------
-	_EstimatorDiff =
-	    dirConsist.make<TH1F>("EstimatorDiff",
-	                          "Tracker recoNPOT - CaloD1 recoNPOT;#Delta N(POT);Events",
-	                          100,
-	                          -5.e7,
-	                          5.e7);
-	_EstimatorDiff_vs_POT = dirConsist.make<TH2F>(
-	    "EstimatorDiff_vs_POT",
-	    "Estimator diff vs primary recoNPOT;Primary recoNPOT;#Delta N(POT)",
-	    100,
-	    0.,
-	    maxPOT,
-	    100,
-	    -5.e7,
-	    5.e7);
-
-	//------Per-subrun summary hists------
-	_SubRunStatus = dirSubRun.make<TH1F>(
-	    "SubRunStatus",
-	    "DQM status per sub-run;Sub-Run Index;Status (0=OK 1=WARN 2=FLAG)",
-	    500,
-	    0.,
-	    500.);
-	_AvgRecoNPOT_perSubRun = dirSubRun.make<TH1F>(
-	    "AvgRecoNPOT_perSubRun",
-	    "Avg primary recoNPOT per sub-run;Sub-Run Index;Avg recoNPOT",
-	    500,
-	    0.,
-	    500.);
-	_NEvents_perSubRun =
-	    dirSubRun.make<TH1F>("NEvents_perSubRun",
-	                         "N(events) per sub-run;Sub-Run Index;N(events)",
-	                         500,
-	                         0.,
-	                         500.);
-
-	//------Filled with averages Per-Nevents: TGraphs-------
-	std::string xTitle = "Bin index (each contains " + std::to_string(_nEventsPerBin) +
-	                     " events)";  //changes as _nEventsPerBin as input changes
-	_RecoNPOT_primary_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "RecoNPOT_primary_vs_Nevents",
-	    ("Primary recoNPOT  avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTObs/RecoFromObs#GT primary recoNPOT")
-	        .c_str());
-	_RecoNPOT_trackerHits_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "RecoNPOT_trackerHits_vs_Nevents",
-	    ("Tracker recoNPOT  avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle +
-	     ";#LTObs/RecoFromObs#GT recoNPOT (tracker hits)")
-	        .c_str());
-	_RecoNPOT_caloD1_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "RecoNPOT_caloD1_vs_Nevents",
-	    ("CaloD1 recoNPOT  avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle +
-	     ";#LTObs/RecoFromObs#GT recoNPOT (calo disk 1)")
-	        .c_str());
-	_EstimatorDiff_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "EstimatorDiff_vs_Nevents",
-	    ("Estimator diff avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle +
-	     ";#LTObs/RecoFromObs#GT (tracker recoNPOT - CaloD1 recoNPOT)")
-	        .c_str());
-	_NCaloHits_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "NCaloHits_vs_Nevents",
-	    ("N(calo hits) avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTN(calo hits)#GT")
-	        .c_str());
-	_NCaloHitsD0_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "NCaloHitsD0_vs_Nevents",
-	    ("N(calo hits disk 0) avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTN(calo hits D0)#GT")
-	        .c_str());
-	_NCaloHitsD1_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "NCaloHitsD1_vs_Nevents",
-	    ("N(calo hits disk 1) avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTN(calo hits D1)#GT")
-	        .c_str());
-	_NTrackerHits_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "NTrackerHits_vs_Nevents",
-	    ("N(tracker hits) avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTN(tracker hits)#GT")
-	        .c_str());
-	_NCaphriHits_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "NCaphriHits_vs_Nevents",
-	    ("N(CAPHRI hits) avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTN(CAPHRI hits)#GT")
-	        .c_str());
-	_NProtonsDF_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "NProtonsDF_vs_Nevents",
-	    ("N(DF proton TCs) avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTN(DF proton TCs)#GT")
-	        .c_str());
-	_CaloEnergy_vs_Nevents = dirTrend.makeAndRegister<TGraph>(
-	    "CaloEnergy_vs_Nevents",
-	    ("Calo energy avg over " + std::to_string(_nEventsPerBin) +
-	     " events vs bin index;" + xTitle + ";#LTCalo energy#GT (MeV)")
-	        .c_str());
-
-	//--------Per-subrun TGraphs---------
-	_AvgRecoNPOT_vs_subrun = dirSubRun.makeAndRegister<TGraph>(
-	    "AvgRecoNPOT_vs_subrun",
-	    "Avg primary recoNPOT vs sub-run;Sub-Run Index;Avg recoNPOT");
-	_AvgReco_NTrackerHits_vs_subrun = dirSubRun.makeAndRegister<TGraph>(
-	    "AvgReco_NTrackerHits_vs_subrun",
-	    "Avg recoNPOT from NTrackerHits vs sub-run;Sub-Run Index;Avg recoNPOT from "
-	    "NTrackerHits");
-	_AvgReco_NCaloHitsD1_vs_subrun = dirSubRun.makeAndRegister<TGraph>(
-	    "AvgReco_NCaloHitsD1_vs_subrun",
-	    "Avg recoNPOT from NCaloHitsD1 vs sub-run;Sub-Run Index;Avg recoNPOT from "
-	    "NCaloHitsD1");
-	_AvgNTrackerHits_vs_subrun = dirSubRun.makeAndRegister<TGraph>(
-	    "AvgNTrackerHits_vs_subrun",
-	    "Avg N(tracker hits) vs sub-run;Sub-Run Index;Avg N(tracker hits)");
-	_AvgNCaloHitsD1_vs_subrun = dirSubRun.makeAndRegister<TGraph>(
-	    "AvgNCaloHitsD1_vs_subrun",
-	    "Avg N(calo hitsD1) vs sub-run;Sub-Run Index;Avg N(calo hitsD1)");
-	_EstimatorDiff_vs_subrun = dirSubRun.makeAndRegister<TGraph>(
-	    "EstimatorDiff_vs_subrun",
-	    "Avg estimator diff vs sub-run;Sub-Run Index;|Tracker - CaloD1| recoNPOT");
-	_SubRunStatus_vs_subrun = dirSubRun.makeAndRegister<TGraph>(
-	    "SubRunStatus_vs_subrun",
-	    "DQM status vs sub-run;Sub-Run Index;Status (0=OK 1=WARN 2=FLAG)");
+	dqm_.Book(tfs->mkdir("LumiDQM"));
+	publisher_.add(dqm_);
+	// A failed connection disables sending, not the module
+	publisher_.connect();
 }
 
-// ======================================================================
-// endJob
-// ======================================================================
-void LumiDQM::endJob()
+void LumiDQM::beginRun(const art::Run& run)
 {
-	std::cout << "LumiDQM::" << __func__ << ": Processed " << _globalEventIndex
-	          << " events"
-	          << " across " << _subrunGraphIndex << " sub-runs\n";
+	// The DQM art process can outlive a run; a new run must not inherit the last one
+	std::cout << "LumiDQM: run " << run.run() << ": resetting histograms and graphs"
+	          << std::endl;
+	dqm_.ResetForNewRun();
 }
 
-// ======================================================================
-// accumulateCalo
-// ======================================================================
-void LumiDQM::accumulateCalo(const mu2e::IntensityInfoCalo& info)
+void LumiDQM::beginSubRun(const art::SubRun& subRun)
 {
-	//-----get observables------
-	const int    nCaloHits   = info.nCaloHits();
-	const int    nCaloHitsD0 = info.nCaloHitsD0();
-	const int    nCaloHitsD1 = info.nCaloHitsD1();
-	const double caloEnergy  = info.caloEnergy();
-	const int    nCaphri     = info.nCaphriHits();
-
-	//------calculate reconstructed NPOT------
-	const double recoNPOT_caloE    = RecoNPOT::POTfromCaloEnergy(caloEnergy);
-	const double recoNPOT_caloHits = RecoNPOT::POTfromCaloHits(nCaloHits);
-	const double recoNPOT_caloD0   = RecoNPOT::POTfromnHitsD0(nCaloHitsD0);
-	const double recoNPOT_caloD1   = RecoNPOT::POTfromnHitsD1(nCaloHitsD1);
-	const double recoNPOT_caphri   = RecoNPOT::POTfromCAPHRI(nCaphri);
-
-	//------Fill observable histograms with value-------
-	_NCaloHits->Fill(nCaloHits);
-	_NCaloHitsD0->Fill(nCaloHitsD0);
-	_NCaloHitsD1->Fill(nCaloHitsD1);
-	_CaloEnergy->Fill(caloEnergy);
-	_NCaphriHits->Fill(nCaphri);
-
-	//------fill reco histograms with value------
-	_RecoNPOT_caloEnergy->Fill(recoNPOT_caloE);
-	_RecoNPOT_caloHits->Fill(recoNPOT_caloHits);
-	_RecoNPOT_caloHitsD0->Fill(recoNPOT_caloD0);
-	_RecoNPOT_caloHitsD1->Fill(recoNPOT_caloD1);
-	_RecoNPOT_caphriHits->Fill(recoNPOT_caphri);
-
-	//-------Add to the accumulated sum to average over the subrun-----
-	_acc.sumNCaloHits += nCaloHits;
-	_acc.sumNCaloHitsD0 += nCaloHitsD0;
-	_acc.sumNCaloHitsD1 += nCaloHitsD1;
-	_acc.sumCaloEnergy += caloEnergy;
-	_acc.sumNCaphriHits += nCaphri;
-	_acc.sumRecoNPOT_caloEnergy += recoNPOT_caloE;
-	_acc.sumRecoNPOT_caloHits += recoNPOT_caloHits;
-	_acc.sumRecoNPOT_caloHitsD0 += recoNPOT_caloD0;
-	_acc.sumRecoNPOT_caloHitsD1 += recoNPOT_caloD1;
-	_acc.sumRecoNPOT_caphriHits += recoNPOT_caphri;
-
-	//-----Add to the average accumulating to average over events------
-	_avg.AsumNCaloHits += nCaloHits;
-	_avg.AsumNCaloHitsD0 += nCaloHitsD0;
-	_avg.AsumNCaloHitsD1 += nCaloHitsD1;
-	_avg.AsumCaloEnergy += caloEnergy;
-	_avg.AsumNCaphriHits += nCaphri;
-	_avg.AsumRecoNPOT_caloHitsD1 += recoNPOT_caloD1;
-	_avg.AsumRecoNPOT_primary += recoNPOT_caloD1;
+	const int run    = static_cast<int>(subRun.run());
+	const int subrun = static_cast<int>(subRun.subRun());
+	dqm_.BeginSubRun(run, subrun);
 }
 
-// ======================================================================
-// accumulateTrackerHits
-// ======================================================================
-void LumiDQM::accumulateTrackerHits(const mu2e::IntensityInfoTrackerHits& info)
-{
-	//-----get observables and calculate Reco------
-	const int    nTrkHits         = info.nTrackerHits();
-	const double recoNPOT_trkHits = RecoNPOT::POTfromTrackerHits(nTrkHits);
-
-	//-----Fill histograms------
-	_NTrackerHits->Fill(nTrkHits);
-	_RecoNPOT_trackerHits->Fill(recoNPOT_trkHits);
-
-	//-----add to the sums------
-	_acc.sumNTrackerHits += nTrkHits;
-	_acc.sumRecoNPOT_trackerHits += recoNPOT_trkHits;
-
-	//-----Add to the average accumulating to average over events------
-	_avg.AsumNTrackerHits += nTrkHits;
-	_avg.AsumRecoNPOT_trackerHits += recoNPOT_trkHits;
-	_avg.AsumRecoNPOT_primary += recoNPOT_trkHits;
-}
-
-// ======================================================================
-// accumulateTimeClusters
-// ======================================================================
-void LumiDQM::accumulateTimeClusters(const mu2e::IntensityInfoTimeCluster& info)
-{
-	//-----get observables and calculate Reco------
-	const int    nProtons            = info.nTCs();
-	const double recoNPOT_nProtonsDF = RecoNPOT::POTfromDFTCs(nProtons);
-
-	//-----Fill histograms and add to running sums-----
-
-	_NProtonsDF->Fill(nProtons);
-	_RecoNPOT_nProtonsDF->Fill(recoNPOT_nProtonsDF);
-
-	_acc.sumNProtonsDF += nProtons;
-	_acc.sumRecoNPOT_nProtonsDF += recoNPOT_nProtonsDF;
-
-	//-----Add to the average accumulating to average over events------
-	_avg.AsumNProtonsDF += nProtons;
-}
-
-// ======================================================================
-// fillEventHeaders
-// ======================================================================
-void LumiDQM::fillEventHeaders(std::vector<art::Handle<mu2e::EventHeaders>>& handles)
-{
-	if(_diagLevel > 0)
-	{
-		std::cout << "LumiDQM::" << __func__ << ": Processing " << handles.size()
-		          << " handles\n";
-	}
-	for(const auto& handle : handles)
-	{
-		if(!handle.isValid() || handle->empty())
-			continue;
-		_acc.nEvents += handle->size();
-		_counter_by_object["headers"] += handle->size();
-	}
-}
-
-// ======================================================================
-// evaluateSubRunStatus
-// ======================================================================
-LumiDQM::SubRunStatus LumiDQM::evaluateSubRunStatus(double avgPOT,
-                                                    double avgNCaloHits,
-                                                    double avgNTrackerHits,
-                                                    double estimatorDiff) const
-{
-	SubRunStatus status = SubRunStatus::OK;
-
-	// FLAG checks
-	if(avgPOT < _minPOTthreshold)
-		status = SubRunStatus::FLAG;
-	if(avgNCaloHits < _minCaloHits)
-		status = SubRunStatus::FLAG;
-	if(avgNTrackerHits < _minTrackerHits)
-		status = SubRunStatus::FLAG;
-
-	// WARN checks
-	if(status != SubRunStatus::FLAG)
-	{
-		if(avgPOT > _maxPOTthreshold)
-			status = SubRunStatus::WARN;
-		if(avgNCaloHits > _maxCaloHits)
-			status = SubRunStatus::WARN;
-		if(avgNTrackerHits > _maxTrackerHits)
-			status = SubRunStatus::WARN;
-		if(std::abs(estimatorDiff) > _maxEstimatorDiff)
-			status = SubRunStatus::WARN;
-	}
-
-	return status;
-}
-// ======================================================================
-// analyze -- per-event
-// ======================================================================
+// Products are in the event only when the LumiStreamFilter sets eventFreq
 void LumiDQM::analyze(const art::Event& event)
 {
-	//All intensity info products are stored at SubRun level therefore per-event processing happens in endSubRun()
-
-	// Get many --> call analysis function passing all handles
-
-	auto caloHandles   = event.getMany<mu2e::IntensityInfosCalo>();
-	auto trkHandles    = event.getMany<mu2e::IntensityInfosTrackerHits>();
-	auto tcHandles     = event.getMany<mu2e::IntensityInfosTimeCluster>();
-	auto headerHandles = event.getMany<mu2e::EventHeaders>();
-
-	if(_diagLevel > 1)
-	{
-		std::cout << "LumiDQM::" << __func__ << ": Event " << event.id()
-		          << " -- retrieved " << caloHandles.size() << " calo handles"
-		          << ", " << trkHandles.size() << " tracker handles"
-		          << ", " << tcHandles.size() << " TC handles"
-		          << ", " << headerHandles.size() << " header handles\n";
-	}
-
-	// call analysis
-	analyze_data(caloHandles, trkHandles, tcHandles, headerHandles);
+	fillFrom(event, "event");
+	if(publisher_.due())
+		publisher_.send();
 }
 
-// ======================================================================
-// endSubRun
-// ======================================================================
-void LumiDQM::endSubRun(const art::SubRun& sr)
+// Sub-run products: the usual case, and whatever was left after the last eventFreq write
+void LumiDQM::endSubRun(const art::SubRun& subRun)
 {
-	const art::SubRunNumber_t subrunNum = sr.subRun();
-	const art::RunNumber_t    runNum    = sr.run();
-
-	auto caloHandles   = sr.getMany<mu2e::IntensityInfosCalo>();
-	auto trkHandles    = sr.getMany<mu2e::IntensityInfosTrackerHits>();
-	auto tcHandles     = sr.getMany<mu2e::IntensityInfosTimeCluster>();
-	auto headerHandles = sr.getMany<mu2e::EventHeaders>();
-
-	if(_diagLevel > 0)
-	{
-		std::cout << "LumiDQM::" << __func__ << ": SubRun " << runNum << ":" << subrunNum
-		          << " -- retrieved " << caloHandles.size() << " calo handles"
-		          << ", " << trkHandles.size() << " tracker handles"
-		          << ", " << tcHandles.size() << " TC handles"
-		          << ", " << headerHandles.size() << " header handles\n";
-	}
-
-	analyze_data(caloHandles, trkHandles, tcHandles, headerHandles);
-
-	// compute subrun averages (divide summed recoNPOT by the number of events)
-	const double n = (_acc.nEvents > 0) ? static_cast<double>(_acc.nEvents) : 1.0;
-
-	const double avgRecoNPOT_trackerHits = _acc.sumRecoNPOT_trackerHits / n;
-	const double avgRecoNPOT_caloD1      = _acc.sumRecoNPOT_caloHitsD1 / n;
-	const double avgRecoNPOT_primary =
-	    (avgRecoNPOT_trackerHits + avgRecoNPOT_caloD1) / 2.0;
-
-	const double avgNCaloHitsD1_  = _acc.sumNCaloHitsD1 / n;
-	const double avgNTrackerHits_ = _acc.sumNTrackerHits / n;
-
-	const double estimatorDiff_ = avgRecoNPOT_trackerHits - avgRecoNPOT_caloD1;
-
-	const double       avgNCaloHits_ = _acc.sumNCaloHits / n;
-	const SubRunStatus status        = evaluateSubRunStatus(
-	    avgRecoNPOT_primary, avgNCaloHits_, avgNTrackerHits_, estimatorDiff_);
-
-	_SubRunStatus->SetBinContent(_subrunGraphIndex, static_cast<int>(status));
-	_AvgRecoNPOT_perSubRun->SetBinContent(_subrunGraphIndex, avgRecoNPOT_primary);
-	_NEvents_perSubRun->SetBinContent(_subrunGraphIndex,
-	                                  static_cast<double>(_acc.nEvents));
-
-	_AvgRecoNPOT_vs_subrun->AddPoint(_subrunGraphIndex, avgRecoNPOT_primary);
-	_AvgReco_NTrackerHits_vs_subrun->AddPoint(_subrunGraphIndex, avgRecoNPOT_trackerHits);
-	_AvgReco_NCaloHitsD1_vs_subrun->AddPoint(_subrunGraphIndex, avgRecoNPOT_caloD1);
-	_AvgNTrackerHits_vs_subrun->AddPoint(_subrunGraphIndex, avgNTrackerHits_);
-	_AvgNCaloHitsD1_vs_subrun->AddPoint(_subrunGraphIndex, avgNCaloHitsD1_);
-	_EstimatorDiff_vs_subrun->AddPoint(_subrunGraphIndex, std::abs(estimatorDiff_));
-	_SubRunStatus_vs_subrun->AddPoint(_subrunGraphIndex, static_cast<double>(status));
-	// formatted summary printout
-	std::cout << "\n";
-	std::cout << "===================================================\n";
-	std::cout << "  LumiDQM SubRun Summary: Run " << runNum << " SubRun " << subrunNum
-	          << "\n";
-	std::cout << "  Events processed        : " << _acc.nEvents << "\n";
-	std::cout << "  -- Primary estimator -----------------------------------\n";
-	std::cout << "  Avg recoNPOT [primary]  : " << avgRecoNPOT_primary << "\n";
-	std::cout << "  Avg recoNPOT [trkHits]  : " << avgRecoNPOT_trackerHits << "\n";
-	std::cout << "  Avg recoNPOT [caloD1]   : " << avgRecoNPOT_caloD1 << "\n";
-	std::cout << "  Estimator diff (trk-D1) : " << estimatorDiff_ << "\n";
-	std::cout << "  -- Detector observables --------------------------------\n";
-	std::cout << "  Avg N(calo hits in D1)  : " << avgNCaloHitsD1_ << "\n";
-	std::cout << "  Avg N(calo hits D0)     : " << _acc.sumNCaloHitsD0 / n << "\n";
-	std::cout << "  Avg N(calo hits)        : " << avgNCaloHits_ << "\n";
-	std::cout << "  Avg calo energy (MeV)   : " << _acc.sumCaloEnergy / n << "\n";
-	std::cout << "  Avg N(tracker hits)     : " << avgNTrackerHits_ << "\n";
-	std::cout << "  Avg N(CAPHRI hits)      : " << _acc.sumNCaphriHits / n << "\n";
-	std::cout << "  Avg N(DF proton TCs)    : " << _acc.sumNProtonsDF / n << "\n";
-	std::cout << "  -- DQM Status ------------------------------------------\n";
-	std::cout << "  STATUS                  : " << statusString(status) << "\n";
-
-	if(status != SubRunStatus::OK)
-	{
-		std::cout << "  Triggered checks:\n";
-		if(avgRecoNPOT_primary < _minPOTthreshold)
-			std::cout << "    [FLAG] avg recoNPOT below minPOTthreshold ("
-			          << _minPOTthreshold << ")\n";
-		if(avgNCaloHits_ < _minCaloHits)
-			std::cout << "    [FLAG] avg nCaloHits below minCaloHits (" << _minCaloHits
-			          << ")\n";
-		if(avgNTrackerHits_ < _minTrackerHits)
-			std::cout << "    [FLAG] avg nTrackerHits below minTrackerHits ("
-			          << _minTrackerHits << ")\n";
-		if(avgRecoNPOT_primary > _maxPOTthreshold)
-			std::cout << "    [WARN] avg recoNPOT above maxPOTthreshold ("
-			          << _maxPOTthreshold << ")\n";
-		if(avgNCaloHits_ > _maxCaloHits)
-			std::cout << "    [WARN] avg nCaloHits above maxCaloHits (" << _maxCaloHits
-			          << ")\n";
-		if(avgNTrackerHits_ > _maxTrackerHits)
-			std::cout << "    [WARN] avg nTrackerHits above maxTrackerHits ("
-			          << _maxTrackerHits << ")\n";
-		if(std::abs(estimatorDiff_) > _maxEstimatorDiff)
-			std::cout << "    [WARN] estimator diff above maxEstimatorDiff ("
-			          << _maxEstimatorDiff << ")\n";
-	}
-	std::cout << "===================================================\n\n";
-
-	if(_diagLevel > 1)
-	{
-		std::cout << "  Total counts by object type:\n";
-		for(const auto& entry : _counter_by_object)
-		{
-			std::cout << "    " << entry.first << " : " << entry.second << "\n";
-		}
-	}
-
-	_acc.reset();
-	_subrunGraphIndex++;
+	fillFrom(subRun, "sub-run");
+	dqm_.EndSubRun();
+	// Most of the data arrives here, so do not wait for the next event to send it
+	publisher_.send();
 }
 
-//Analyze data function
-void LumiDQM::analyze_data(
-    std::vector<art::Handle<mu2e::IntensityInfosCalo>>        caloHandles,
-    std::vector<art::Handle<mu2e::IntensityInfosTrackerHits>> trkHandles,
-    std::vector<art::Handle<mu2e::IntensityInfosTimeCluster>> tcHandles,
-    std::vector<art::Handle<mu2e::EventHeaders>>              headerHandles)
+void LumiDQM::endJob()
 {
-	// Call analyze function, passing all handles
+	dqm_.EndJob();
+	publisher_.send();
+	publisher_.logPublished();
+	publisher_.disconnect();
+	std::cout << "LumiDQM: processed " << dqm_.nEvents() << " lumi-stream events"
+	          << std::endl;
+}
 
-	if(!caloHandles.empty() && caloHandles[0].isValid() && !trkHandles.empty() &&
-	   trkHandles[0].isValid() && !tcHandles.empty() && tcHandles[0].isValid())
-	{
-		const auto&  caloVec  = *caloHandles[0];
-		const auto&  trkVec   = *trkHandles[0];
-		const auto&  tcVec    = *tcHandles[0];
-		const size_t nEntries = std::min({caloVec.size(), trkVec.size(), tcVec.size()});
-
-		for(size_t i = 0; i < nEntries; ++i)
+template<class Principal>
+void LumiDQM::fillFrom(const Principal& principal, const char* where)
+{
+	Sources sources;
+	collect(principal.template getMany<IntensityInfosCalo>(), &LumiEntry::calo, sources);
+	collect(principal.template getMany<IntensityInfosTrackerHits>(),
+	        &LumiEntry::tracker,
+	        sources);
+	collect(principal.template getMany<EventHeaders>(), &LumiEntry::header, sources);
+	const auto clusterHandles = principal.template getMany<IntensityInfosTimeCluster>();
+	collect(clusterHandles, &LumiEntry::protonClusters, sources, "proton");
+	collect(clusterHandles, &LumiEntry::electronClusters, sources, "electron");
+	if(!warnedUnknownClusters_)
+		for(const auto& handle : clusterHandles)
 		{
-			accumulateCalo(caloVec[i]);
-			accumulateTrackerHits(trkVec[i]);
-			accumulateTimeClusters(tcVec[i]);
-
-			//----Fill Primary Reco per event and calc Estimator Differences----
-			const double recoD1_this = RecoNPOT::POTfromnHitsD1(caloVec[i].nCaloHitsD1());
-			const double recoTrk_this =
-			    RecoNPOT::POTfromTrackerHits(trkVec[i].nTrackerHits());
-			const double primary_this = (recoD1_this + recoTrk_this) / 2.0;
-			const double diff_this    = recoTrk_this - recoD1_this;
-
-			_RecoNPOT_primary->Fill(primary_this);
-			_EstimatorDiff->Fill(diff_this);
-			_EstimatorDiff_vs_POT->Fill(primary_this, diff_this);
-
-			_avg.AnEventsPerBin++;
-			_globalEventIndex++;
-
-			//------TGraphs every _nEventsPerBin------
-			if(_avg.AnEventsPerBin >= _nEventsPerBin)
+			if(!handle.isValid())
+				continue;
+			const std::string& instance = handle.provenance()->productInstanceName();
+			if(!endsWith(instance, "proton") && !endsWith(instance, "electron"))
 			{
-				const double n = static_cast<double>(_nEventsPerBin);
-
-				const double avgTrk     = _avg.AsumRecoNPOT_trackerHits / n;
-				const double avgCaloD1  = _avg.AsumRecoNPOT_caloHitsD1 / n;
-				const double avgPrimary = _avg.AsumRecoNPOT_primary / (2.0 * n);
-				const double avgDiff    = avgTrk - avgCaloD1;
-
-				//-----averages of reco------
-				_RecoNPOT_primary_vs_Nevents->AddPoint(_averageEventIndex, avgPrimary);
-				_RecoNPOT_trackerHits_vs_Nevents->AddPoint(_averageEventIndex, avgTrk);
-				_RecoNPOT_caloD1_vs_Nevents->AddPoint(_averageEventIndex, avgCaloD1);
-				_EstimatorDiff_vs_Nevents->AddPoint(_averageEventIndex, avgDiff);
-				//-----averages of observables------
-				_NCaloHits_vs_Nevents->AddPoint(_averageEventIndex,
-				                                _avg.AsumNCaloHits / n);
-				_NCaloHitsD0_vs_Nevents->AddPoint(_averageEventIndex,
-				                                  _avg.AsumNCaloHitsD0 / n);
-				_NCaloHitsD1_vs_Nevents->AddPoint(_averageEventIndex,
-				                                  _avg.AsumNCaloHitsD1 / n);
-				_NTrackerHits_vs_Nevents->AddPoint(_averageEventIndex,
-				                                   _avg.AsumNTrackerHits / n);
-				_NCaphriHits_vs_Nevents->AddPoint(_averageEventIndex,
-				                                  _avg.AsumNCaphriHits / n);
-				_NProtonsDF_vs_Nevents->AddPoint(_averageEventIndex,
-				                                 _avg.AsumNProtonsDF / n);
-				_CaloEnergy_vs_Nevents->AddPoint(_averageEventIndex,
-				                                 _avg.AsumCaloEnergy / n);
-
-				// reset accumulators and index events
-				_avg.AsumNCaloHits            = 0;
-				_avg.AsumNCaloHitsD0          = 0;
-				_avg.AsumNCaloHitsD1          = 0;
-				_avg.AsumCaloEnergy           = 0;
-				_avg.AsumNCaphriHits          = 0;
-				_avg.AsumNTrackerHits         = 0;
-				_avg.AsumNProtonsDF           = 0;
-				_avg.AsumRecoNPOT_trackerHits = 0;
-				_avg.AsumRecoNPOT_caloHitsD1  = 0;
-				_avg.AsumRecoNPOT_primary     = 0;
-				_avg.AnEventsPerBin           = 0;
-				_averageEventIndex++;
+				std::cout
+				    << "LumiDQM: ignoring time-cluster product with instance \""
+				    << instance
+				    << "\": neither proton nor electron (old single-tag lumi stream?)"
+				    << std::endl;
+				warnedUnknownClusters_ = true;
 			}
 		}
+
+	std::vector<LumiEntry> entries;
+	for(const auto& [source, sourceEntries] : sources)
+	{
+		if(diagLevel_ > 1)
+			std::cout << "LumiDQM: " << where << " source " << source << ": "
+			          << sourceEntries.size() << " events" << std::endl;
+		entries.insert(entries.end(), sourceEntries.begin(), sourceEntries.end());
 	}
-	fillEventHeaders(headerHandles);
+	if(entries.empty())
+		return;
+
+	// Each writing app has its own source; put their events back in EWT order so the
+	// block trend follows the beam rather than the order of the sources
+	const bool allHaveHeaders =
+	    std::all_of(entries.begin(), entries.end(), [](const LumiEntry& entry) {
+		    return entry.header != nullptr;
+	    });
+	if(allHaveHeaders)
+		std::stable_sort(
+		    entries.begin(), entries.end(), [](const LumiEntry& a, const LumiEntry& b) {
+			    return a.header->ewt < b.header->ewt;
+		    });
+
+	if(diagLevel_ > 0)
+		std::cout << "LumiDQM: " << where << " " << principal.id() << ": "
+		          << entries.size() << " events from " << sources.size() << " source(s)"
+		          << std::endl;
+	for(const LumiEntry& entry : entries)
+		dqm_.Fill(entry);
 }
 
-}  // end namespace mu2e
+}  // namespace mu2e
 
 DEFINE_ART_MODULE(mu2e::LumiDQM)
