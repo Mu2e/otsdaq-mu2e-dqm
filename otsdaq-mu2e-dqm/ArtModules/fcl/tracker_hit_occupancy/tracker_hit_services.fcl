@@ -55,6 +55,7 @@ DbService: {
       }
 
 ProditionsService: {
+         @local::Proditions
 
          alignedTracker: {
             onlyWireOffsets: false
